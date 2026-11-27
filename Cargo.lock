@@ -1019,7 +1019,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "pulsar_reflection"
 version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=f2acc6588f1b96f2ddbcf92a30f1c238d426deba#f2acc6588f1b96f2ddbcf92a30f1c238d426deba"
+source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=ddf351ded5fd23e9a8fda6c22338858fc39c6364#ddf351ded5fd23e9a8fda6c22338858fc39c6364"
 dependencies = [
  "dashmap",
  "glam",
@@ -1035,7 +1035,7 @@ dependencies = [
 [[package]]
 name = "pulsar_reflection_codegen"
 version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=f2acc6588f1b96f2ddbcf92a30f1c238d426deba#f2acc6588f1b96f2ddbcf92a30f1c238d426deba"
+source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=ddf351ded5fd23e9a8fda6c22338858fc39c6364#ddf351ded5fd23e9a8fda6c22338858fc39c6364"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1045,7 +1045,7 @@ dependencies = [
 [[package]]
 name = "pulsar_reflection_derive"
 version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=f2acc6588f1b96f2ddbcf92a30f1c238d426deba#f2acc6588f1b96f2ddbcf92a30f1c238d426deba"
+source = "git+https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection?rev=ddf351ded5fd23e9a8fda6c22338858fc39c6364#ddf351ded5fd23e9a8fda6c22338858fc39c6364"
 dependencies = [
  "owo-colors",
  "proc-macro2",
