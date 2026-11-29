@@ -31,7 +31,7 @@ wgpu = { version = "30.0.0", default-features = false, features = ["wgsl"], opti
 # submodules. Never from Pulsar-Native itself: a git dependency on it fetches
 # the whole engine and its submodules (Pulsar-Native#1662).
 gpui = { package = "gpui-ce", git = "https://github.com/Far-Beyond-Pulsar/WGPUI", rev = "151672328367d9cf7bffef122e4471cc0016e9f6", optional = true }
-ui = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Component", rev = "81e02b814eea2439329bbca35c27d20a2b047a19", optional = true }
+ui = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Component", rev = "a0d2d29580153c5247e7598f61111a50a4c5f958", optional = true }
 
 # WGPUI-Component pins its own WGPUI rev; one gpui-ce for the whole graph. The
 # `//` spelling is the same repository as a distinct source, which is what

@@ -10,4 +10,4 @@ license = "MIT"
 # The gpui-backed `prims-gpui` feature is never enabled here.
 [dependencies]
 graphy = { path = "../.." }
-pulsar_reflection = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection", rev = "0c4970b14fa01bd73e65b7e14281f473bad02bca" }
+pulsar_reflection = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Reflection", rev = "ae2b40d9b1859a61ce0914baed82f91c9ad1622f" }
