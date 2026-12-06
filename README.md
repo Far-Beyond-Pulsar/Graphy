@@ -640,7 +640,7 @@ of this software and associated documentation files...
 ## 🙏 Acknowledgments
 
 - Built with ❤️ by the Pulsar Team
-- Inspired by visual programming paradigms in Unreal Engine Blueprints, Unity Visual Scripting, and Blender Geometry Nodes
+- Inspired by visual programming paradigms in game-engine node-graph scripting, Unity Visual Scripting, and Blender Geometry Nodes
 - Powered by the Rust ecosystem: `syn`, `quote`, `serde`, and `thiserror`
 
 ---
