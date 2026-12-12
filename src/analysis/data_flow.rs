@@ -336,12 +336,27 @@ impl DataResolver {
             .map(|(id, _)| id.clone())
             .collect();
 
+        let is_reroute = |id: &str| graph.nodes.get(id).is_some_and(|n| n.node_type == "reroute");
         for rid in &reroute_ids {
-            // What feeds into this reroute's "input" pin?
-            let input_src = match self.input_sources.get(&(rid.clone(), "input".to_string())) {
+            // What feeds into this reroute's "input" pin, followed back through any reroutes before it to
+            // the source that is not one: a chain resolves the same whatever order the node map gives the
+            // reroutes in (bounded by the reroute count, so a loop of reroutes ends).
+            let mut input_src = match self.input_sources.get(&(rid.clone(), "input".to_string())) {
                 Some(src) => src.clone(),
                 None => continue,
             };
+            for _ in 0..reroute_ids.len() {
+                let DataSource::Connection { source_node_id, source_pin } = &input_src else {
+                    break;
+                };
+                if source_pin != "output" || !is_reroute(source_node_id) {
+                    break;
+                }
+                match self.input_sources.get(&(source_node_id.clone(), "input".to_string())) {
+                    Some(src) => input_src = src.clone(),
+                    None => break,
+                }
+            }
 
             // For every connection FROM this reroute's "output" pin, replace
             // the consumer's input source with the reroute's input source.
@@ -498,24 +513,31 @@ impl DataResolver {
             in_degree.insert(node_id.clone(), num_deps);
         }
 
-        let mut queue: VecDeque<String> = in_degree
+        // Ties are taken by node id: the order (and so the generated source, and every hash of it) is the
+        // same for the same graph in every process, whatever order the graph's node map iterates in.
+        let mut ready: Vec<String> = in_degree
             .iter()
             .filter(|(_, &deg)| deg == 0)
             .map(|(id, _)| id.clone())
             .collect();
+        ready.sort_unstable();
+        let mut queue: VecDeque<String> = ready.into();
 
         while let Some(node_id) = queue.pop_front() {
             self.pure_evaluation_order.push(node_id.clone());
 
             if let Some(dependent_nodes) = dependents.get(&node_id) {
+                let mut ready = Vec::new();
                 for dependent in dependent_nodes {
                     if let Some(degree) = in_degree.get_mut(dependent) {
                         *degree -= 1;
                         if *degree == 0 {
-                            queue.push_back(dependent.clone());
+                            ready.push(dependent.clone());
                         }
                     }
                 }
+                ready.sort_unstable();
+                queue.extend(ready);
             }
         }
 

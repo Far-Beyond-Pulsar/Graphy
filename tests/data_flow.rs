@@ -495,3 +495,83 @@ fn data_resolver_constant_vector2_value() {
         _ => panic!("expected Constant"),
     }
 }
+
+// ===========================================================================
+// DataResolver - The order does not depend on the node map's iteration order
+// ===========================================================================
+
+/// Independent nodes are evaluated in id order, and the same graph gives the same order in every
+/// `GraphDescription` (each node map has its own hash seed): generated source, and every hash of it
+/// (pipeline keys, asset fingerprints), is stable across loads and processes.
+#[test]
+fn data_resolver_order_is_the_same_for_every_copy_of_a_graph() {
+    let provider = TestMetadataProvider::with_math_nodes();
+    let build = || {
+        let mut graph = GraphDescription::new("fan");
+        for i in 0..12 {
+            let mut node = NodeInstance::new(&format!("leaf_{i:02}"), "negate", Position::zero());
+            node.add_input_pin("value", DataType::typed("i64"));
+            node.add_output_pin("result", DataType::typed("i64"));
+            graph.add_node(node);
+        }
+        // Two nodes made ready by the same node.
+        for id in ["join_b", "join_a"] {
+            let mut node = NodeInstance::new(id, "add", Position::zero());
+            node.add_input_pin("a", DataType::typed("i64"));
+            node.add_input_pin("b", DataType::typed("i64"));
+            node.add_output_pin("result", DataType::typed("i64"));
+            graph.add_node(node);
+            graph.add_connection(Connection::data("leaf_00", "result", id, "a"));
+        }
+        let resolver = DataResolver::build(&graph, &provider).unwrap();
+        resolver.get_pure_evaluation_order().to_vec()
+    };
+    let first = build();
+    for _ in 0..32 {
+        assert_eq!(build(), first);
+    }
+    let leaves: Vec<_> = first.iter().filter(|id| id.starts_with("leaf_")).cloned().collect();
+    let mut sorted = leaves.clone();
+    sorted.sort();
+    assert_eq!(leaves, sorted);
+    let join_a = first.iter().position(|id| id == "join_a").unwrap();
+    let join_b = first.iter().position(|id| id == "join_b").unwrap();
+    assert!(join_a < join_b);
+}
+
+/// A chain of reroutes reads through to the source before the first, whatever order the node map
+/// lists the reroutes in.
+#[test]
+fn data_resolver_a_chain_of_reroutes_reads_its_source_in_every_copy() {
+    let provider = TestMetadataProvider::with_math_nodes();
+    for _ in 0..32 {
+        let mut graph = GraphDescription::new("reroutes");
+        let mut source = NodeInstance::new("source", "negate", Position::zero());
+        source.add_input_pin("value", DataType::typed("i64"));
+        source.add_output_pin("result", DataType::typed("i64"));
+        graph.add_node(source);
+        let chain = ["r1", "r2", "r3", "r4"];
+        for id in chain {
+            let mut node = NodeInstance::new(id, "reroute", Position::zero());
+            node.add_input_pin("input", DataType::typed("i64"));
+            node.add_output_pin("output", DataType::typed("i64"));
+            graph.add_node(node);
+        }
+        let mut consumer = NodeInstance::new("consumer", "negate", Position::zero());
+        consumer.add_input_pin("value", DataType::typed("i64"));
+        consumer.add_output_pin("result", DataType::typed("i64"));
+        graph.add_node(consumer);
+        graph.add_connection(Connection::data("source", "result", "r1", "input"));
+        for pair in chain.windows(2) {
+            graph.add_connection(Connection::data(pair[0], "output", pair[1], "input"));
+        }
+        graph.add_connection(Connection::data("r4", "output", "consumer", "value"));
+        let resolver = DataResolver::build(&graph, &provider).unwrap();
+        match resolver.get_input_source("consumer", "value").unwrap() {
+            DataSource::Connection { source_node_id, source_pin } => {
+                assert_eq!((source_node_id.as_str(), source_pin.as_str()), ("source", "result"));
+            }
+            other => panic!("the consumer reads {other:?}"),
+        }
+    }
+}
