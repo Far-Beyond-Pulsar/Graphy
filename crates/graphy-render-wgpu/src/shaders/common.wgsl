@@ -12,7 +12,7 @@ struct Uniforms {
     zoom: f32,             // logical zoom
     scale: f32,            // device pixel ratio
     time: f32,
-    _pad: f32,
+    has_wallpaper: u32,
     canvas: vec4<f32>,
     grid_minor: vec4<f32>,
     grid_major: vec4<f32>,

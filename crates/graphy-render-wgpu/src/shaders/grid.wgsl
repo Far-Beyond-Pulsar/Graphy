@@ -7,6 +7,9 @@
 // zooming never pops and the apparent grid density stays constant. Line
 // centres are snapped to pixel centres so panning does not shimmer.
 
+@group(1) @binding(0) var wallpaper: texture_2d<f32>;
+@group(1) @binding(1) var wallpaper_sampler: sampler;
+
 struct VOut {
     @builtin(position) pos: vec4<f32>,
 }
@@ -61,6 +64,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     let line = vec3<f32>(1.0);
-    let col = mix(u.canvas.rgb, line, alpha);
+    var background = u.canvas.rgb;
+    if u.has_wallpaper != 0u {
+        let image_size = vec2<f32>(textureDimensions(wallpaper));
+        let cover = max(u.viewport.x / image_size.x, u.viewport.y / image_size.y);
+        let uv = (px - u.viewport * 0.5) / (image_size * cover) + vec2<f32>(0.5);
+        let image = textureSampleLevel(wallpaper, wallpaper_sampler, uv, 0.0);
+        background = mix(background, image.rgb, image.a);
+    }
+    let col = mix(background, line, alpha);
     return vec4<f32>(col, 1.0);
 }

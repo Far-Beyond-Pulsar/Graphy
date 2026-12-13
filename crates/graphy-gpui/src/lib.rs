@@ -23,6 +23,8 @@ pub mod profile;
 pub mod snap;
 
 #[cfg(feature = "gpui")]
+pub mod background;
+#[cfg(feature = "gpui")]
 pub mod canvas;
 #[cfg(feature = "gpui")]
 pub mod picker;

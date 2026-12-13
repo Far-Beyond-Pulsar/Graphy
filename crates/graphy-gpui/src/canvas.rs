@@ -891,6 +891,8 @@ impl GraphCanvas {
             && self.scene.nodes.iter().any(|n| n.presentation.active)
             || self.controller.is_dragging() && state.connecting.is_some();
         if let Some(r) = self.renderer.as_mut() {
+            let wallpaper = crate::background::texture(cx, surface.device(), surface.queue());
+            r.set_canvas_background(surface.device(), wallpaper);
             r.render_to_view(
                 surface.device(),
                 surface.queue(),

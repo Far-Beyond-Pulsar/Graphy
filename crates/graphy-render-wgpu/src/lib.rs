@@ -109,6 +109,10 @@ pub struct GraphRenderer {
     uniform_buf: wgpu::Buffer,
     uniform_bg: wgpu::BindGroup,
     grid: wgpu::RenderPipeline,
+    background_layout: wgpu::BindGroupLayout,
+    background_sampler: wgpu::Sampler,
+    empty_background: wgpu::BindGroup,
+    background: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     boxes: wgpu::RenderPipeline,
     wires: wgpu::RenderPipeline,
     halo: wgpu::RenderPipeline,
@@ -199,6 +203,58 @@ impl GraphRenderer {
         let base_layout = layout("graphy_layout", &[Some(&uni_bgl)]);
         let text_layout = layout("graphy_text_layout", &[Some(&uni_bgl), Some(&text.bgl)]);
 
+        let background_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("graphy_canvas_background"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let background_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // WebGPU initializes new textures to zero, so the empty image has zero alpha.
+        let empty_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("graphy_empty_background"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let empty_background = background_bind_group(
+            device,
+            &background_layout,
+            &background_sampler,
+            &empty_texture.create_view(&Default::default()),
+        );
+        let grid_layout = layout(
+            "graphy_grid_layout",
+            &[Some(&uni_bgl), Some(&background_layout)],
+        );
+
         let premult = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let max_blend = Some(wgpu::BlendState {
             color: MAX_BLEND,
@@ -256,7 +312,7 @@ impl GraphRenderer {
             include_str!("shaders/grid.wgsl"),
             "vs_main",
             "fs_main",
-            &base_layout,
+            &grid_layout,
             None,
             None,
         );
@@ -315,6 +371,10 @@ impl GraphRenderer {
             uniform_buf,
             uniform_bg,
             grid,
+            background_layout,
+            background_sampler,
+            empty_background,
+            background: None,
             boxes,
             wires,
             halo,
@@ -357,11 +417,9 @@ impl GraphRenderer {
         scale: f32,
         target: (u32, u32),
     ) {
-        queue.write_buffer(
-            &self.uniform_buf,
-            0,
-            bytemuck::bytes_of(&Uniforms::new(d, scale, target, self.srgb)),
-        );
+        let mut uniforms = Uniforms::new(d, scale, target, self.srgb);
+        uniforms.has_wallpaper = u32::from(self.background.is_some());
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
         let srgb = self.srgb;
         // boxes: comments | nodes | overlays
@@ -411,6 +469,26 @@ impl GraphRenderer {
             .write(device, queue, bytemuck::cast_slice(&self.text_scratch));
     }
 
+    /// Use a shared RGBA canvas image. Changing the view only rebuilds its bind group.
+    pub fn set_canvas_background(
+        &mut self,
+        device: &wgpu::Device,
+        view: Option<wgpu::TextureView>,
+    ) {
+        if self.background.as_ref().map(|(current, _)| current) == view.as_ref() {
+            return;
+        }
+        self.background = view.map(|view| {
+            let group = background_bind_group(
+                device,
+                &self.background_layout,
+                &self.background_sampler,
+                &view,
+            );
+            (view, group)
+        });
+    }
+
     /// Draws the prepared frame into the host's pass. The grid pass fills the
     /// whole target, so no clear is required.
     pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
@@ -418,6 +496,13 @@ impl GraphRenderer {
         pass.set_bind_group(0, &self.uniform_bg, &[]);
 
         pass.set_pipeline(&self.grid);
+        pass.set_bind_group(
+            1,
+            self.background
+                .as_ref()
+                .map_or(&self.empty_background, |(_, group)| group),
+            &[],
+        );
         pass.draw(0..6, 0..1);
 
         pass.set_pipeline(&self.boxes);
@@ -513,4 +598,26 @@ impl GraphRenderer {
         }
         queue.submit(Some(encoder.finish()));
     }
+}
+
+fn background_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("graphy_canvas_background"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
