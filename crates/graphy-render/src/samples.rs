@@ -44,6 +44,7 @@ impl Presenter for SamplePresenter {
                 slot: PREVIEW_SLOT,
                 height: 64.0,
                 min_width: 150.0,
+                width: None,
             });
         }
         p

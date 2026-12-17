@@ -12,7 +12,9 @@ use std::collections::{HashMap, HashSet};
 use graphy::{ChangeSet, GraphChange, GraphDescription};
 
 use crate::geom::{Rect, Vec2};
-use crate::layout::{LayoutMetrics, NodeLayout, NodeShape, NodeSpec, PinSide, RowContent};
+use crate::layout::{
+    LayoutMetrics, NodeLayout, NodeShape, NodeSpec, PinSide, RowContent, RowPosition,
+};
 use crate::presenter::{CommentPresentation, NodePresentation, PinStyle, Presenter, WireStyle};
 use crate::spatial::{Entry, SpatialIndex};
 use crate::text::TextMeasure;
@@ -700,7 +702,20 @@ impl Scene {
                     }
                 }
                 GraphChange::ConnectionAdded(_) | GraphChange::ConnectionRemoved(_) => {
-                    wires_dirty = true
+                    let connection = match change {
+                        GraphChange::ConnectionAdded(connection) => connection,
+                        GraphChange::ConnectionRemoved(removed) => &removed.connection,
+                        _ => unreachable!(),
+                    };
+                    if let Some(node) = graph.nodes.get(&connection.target_node) {
+                        if presenter.node(node).extra_rows.iter().any(|row| {
+                            matches!(row.position, RowPosition::AfterUnconnectedInput(index)
+                                if node.inputs.get(index).is_some_and(|pin| pin.id == connection.target_pin))
+                        }) {
+                            self.refresh_node(graph, &node.id, presenter, measure);
+                        }
+                    }
+                    wires_dirty = true;
                 }
                 GraphChange::ZipTieAdded { index, .. } => {
                     wires_dirty = true;
@@ -830,15 +845,23 @@ fn is_incremental(c: &GraphChange) -> bool {
             | GraphChange::ZipTieRemoved { .. },
     )}
 
-/// The `(node, pin)` pairs some connection ends at.
-fn wired_pins(graph: &GraphDescription) -> HashSet<(&str, &str)> {
+/// The pins reached by a connection, distinguished by their side.
+fn wired_pins(graph: &GraphDescription) -> HashSet<(&str, &str, PinSide)> {
     graph
         .connections
         .iter()
         .flat_map(|c| {
             [
-                (c.source_node.as_str(), c.source_pin.as_str()),
-                (c.target_node.as_str(), c.target_pin.as_str()),
+                (
+                    c.source_node.as_str(),
+                    c.source_pin.as_str(),
+                    PinSide::Output,
+                ),
+                (
+                    c.target_node.as_str(),
+                    c.target_pin.as_str(),
+                    PinSide::Input,
+                ),
             ]
         })
         .collect()
@@ -849,9 +872,15 @@ fn build_node(
     m: &LayoutMetrics,
     presenter: &dyn Presenter,
     measure: &dyn TextMeasure,
-    wired: &HashSet<(&str, &str)>,
+    wired: &HashSet<(&str, &str, PinSide)>,
 ) -> SceneNode {
     let mut presentation = presenter.node(node);
+    presentation.extra_rows.retain(|row| match row.position {
+        RowPosition::AfterUnconnectedInput(index) => node.inputs.get(index).is_some_and(|pin| {
+            !wired.contains(&(node.id.as_str(), pin.id.as_str(), PinSide::Input))
+        }),
+        _ => true,
+    });
     let pin_info = |list: &[graphy::PinInstance], side: PinSide| -> Vec<PinInfo> {
         list.iter()
             .map(|p| PinInfo {
@@ -861,7 +890,7 @@ fn build_node(
                 connected: false,
                 hidden: m.hide_quiet_pins
                     && presenter.pin_quiet(node, p, side)
-                    && !wired.contains(&(node.id.as_str(), p.id.as_str())),
+                    && !wired.contains(&(node.id.as_str(), p.id.as_str(), side)),
                 widget: if side == PinSide::Input {
                     presenter.pin_widget(node, p, side)
                 } else {
@@ -934,5 +963,92 @@ fn build_node(
         layout,
         inputs,
         outputs,
+    }
+}
+
+#[cfg(test)]
+mod input_row_tests {
+    use super::*;
+    use crate::{ExtraRow, FixedAdvance};
+    use graphy::contracts::commands::IndexedConnection;
+    use graphy::{Connection, ConnectionType, DataType, NodeInstance, Position};
+
+    struct InputPreview;
+
+    impl Presenter for InputPreview {
+        fn node(&self, node: &NodeInstance) -> NodePresentation {
+            let mut presentation = NodePresentation::card(&node.id, [0.; 4]);
+            if node.id == "sample" {
+                presentation.extra_rows.push(ExtraRow {
+                    position: RowPosition::AfterUnconnectedInput(0),
+                    slot: 0,
+                    height: 104.,
+                    min_width: 220.,
+                    width: None,
+                });
+            }
+            presentation
+        }
+    }
+
+    #[test]
+    fn rewiring_removes_and_restores_the_input_preview_row() {
+        let kind = DataType::typed("texture");
+        let mut sample = NodeInstance::new("sample", "sample", Position::new(0., 0.));
+        sample.add_input_pin("texture", kind.clone());
+        sample.add_input_pin("uv", DataType::typed("vec2"));
+        let mut source = NodeInstance::new("source", "source", Position::new(-300., 0.));
+        source.add_output_pin("texture", kind);
+        let mut graph = GraphDescription::new("example");
+        graph.add_node(sample);
+        graph.add_node(source);
+        let measure = FixedAdvance::default();
+        let mut scene = Scene::new(LayoutMetrics::default());
+        scene.rebuild(&graph, &InputPreview, &measure);
+        let visible = Rect::around(Vec2::new(0., 0.), 1000.);
+        let uv_y = |scene: &Scene| {
+            scene
+                .node("sample")
+                .unwrap()
+                .pin_pos(PinSide::Input, 1)
+                .unwrap()
+                .y
+        };
+        let expanded = uv_y(&scene);
+        assert!(expanded > scene.slot_rects(visible)[0].rect.max.y);
+
+        let connection = Connection::new(
+            "source",
+            "texture",
+            "sample",
+            "texture",
+            ConnectionType::Data,
+        );
+        graph.add_connection(connection.clone());
+        scene.apply_changes(
+            &graph,
+            &ChangeSet {
+                changes: vec![GraphChange::ConnectionAdded(connection)],
+            },
+            &InputPreview,
+            &measure,
+        );
+        assert!(scene.slot_rects(visible).is_empty());
+        assert!(uv_y(&scene) < expanded);
+
+        let connection = graph.connections.remove(0);
+        scene.apply_changes(
+            &graph,
+            &ChangeSet {
+                changes: vec![GraphChange::ConnectionRemoved(IndexedConnection {
+                    index: 0,
+                    connection,
+                })],
+            },
+            &InputPreview,
+            &measure,
+        );
+        assert_eq!(scene.slot_rects(visible).len(), 1);
+        assert_eq!(uv_y(&scene), expanded);
     }
 }

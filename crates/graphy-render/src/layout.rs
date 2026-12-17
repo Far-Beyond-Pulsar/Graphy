@@ -144,6 +144,7 @@ pub enum RowContent {
 pub struct RowSpec {
     pub content: RowContent,
     pub height: f32,
+    pub width: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +153,8 @@ pub enum RowPosition {
     Top,
     /// After the pin row with this index.
     AfterRow(usize),
+    /// After this input's row, while the input is visible and unwired.
+    AfterUnconnectedInput(usize),
     /// After the last pin row.
     Bottom,
 }
@@ -164,6 +167,8 @@ pub struct ExtraRow {
     pub height: f32,
     /// Narrowest card that still fits this content (graph units).
     pub min_width: f32,
+    /// Width of the row in graph units, or the card width when absent.
+    pub width: Option<f32>,
 }
 
 /// Everything layout needs to know about a node. Widths are text widths in
@@ -215,8 +220,9 @@ impl NodeSpec {
                 rows.push(RowSpec {
                     content: RowContent::Custom { slot: e.slot },
                     height: e.height,
+                    width: e.width,
                 });
-                *min_width = min_width.max(e.min_width);
+                *min_width = min_width.max(e.min_width).max(e.width.unwrap_or(0.0));
             }
         };
         push_extras(&mut rows, RowPosition::Top, &mut min_width);
@@ -226,11 +232,67 @@ impl NodeSpec {
                 output: outputs.get(r).copied(),
             };
             let height = height_of(&content);
-            rows.push(RowSpec { content, height });
+            rows.push(RowSpec {
+                content,
+                height,
+                width: None,
+            });
             push_extras(&mut rows, RowPosition::AfterRow(r), &mut min_width);
+            if let Some(&input) = inputs.get(r) {
+                push_extras(
+                    &mut rows,
+                    RowPosition::AfterUnconnectedInput(input),
+                    &mut min_width,
+                );
+            }
         }
         push_extras(&mut rows, RowPosition::Bottom, &mut min_width);
         (rows, min_width)
+    }
+}
+
+#[cfg(test)]
+mod input_row_tests {
+    use super::*;
+
+    #[test]
+    fn input_preview_follows_its_pin_when_earlier_pins_are_hidden() {
+        let extra = ExtraRow {
+            position: RowPosition::AfterUnconnectedInput(2),
+            slot: 7,
+            height: 48.,
+            min_width: 0.,
+            width: Some(48.),
+        };
+        let (rows, min_width) = NodeSpec::build_rows_of(&[2, 3], &[0], &[extra], |_| 18.);
+        assert_eq!(
+            rows.iter().map(|row| row.content).collect::<Vec<_>>(),
+            [
+                RowContent::Pins {
+                    input: Some(2),
+                    output: Some(0)
+                },
+                RowContent::Custom { slot: 7 },
+                RowContent::Pins {
+                    input: Some(3),
+                    output: None
+                },
+            ],
+        );
+        let spec = NodeSpec {
+            shape: NodeShape::Card,
+            title_width: 120.,
+            has_icon: false,
+            input_label_widths: vec![0.; 4],
+            output_label_widths: vec![0.],
+            header_output: None,
+            rows,
+            min_width,
+        };
+        let layout = NodeLayout::compute(&spec, &LayoutMetrics::default());
+        assert_eq!(layout.rows[1].rect.width(), 48.);
+        assert_eq!(layout.rows[1].rect.height(), 48.);
+        assert_eq!(layout.rows[2].rect.width(), layout.size.x);
     }
 }
 
@@ -245,7 +307,7 @@ pub struct PinLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowLayout {
-    /// Node-local rectangle (full card width).
+    /// Node-local rectangle. Pin rows span the card width.
     pub rect: Rect,
     pub content: RowContent,
 }
@@ -377,7 +439,8 @@ impl NodeLayout {
             spec.output_label_widths.len()
         ];
         for (i, row) in spec.rows.iter().enumerate() {
-            let rect = Rect::from_pos_size(Vec2::new(0.0, y), Vec2::new(width, row.height));
+            let row_width = row.width.unwrap_or(width);
+            let rect = Rect::from_pos_size(Vec2::new(0.0, y), Vec2::new(row_width, row.height));
             if let RowContent::Pins { input, output } = row.content {
                 let cy = y + row.height * 0.5;
                 if let Some(slot) = input.and_then(|k| inputs.get_mut(k)) {

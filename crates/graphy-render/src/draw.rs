@@ -685,7 +685,7 @@ impl Scene {
                             if let Some(chip) = self.widget_rect(ni, i) {
                                 out.nodes.push(BoxDraw {
                                     rect: chip,
-                                    kind: BoxKind::Well,
+                                    kind: BoxKind::Icon,
                                     body: theme.preview_well,
                                     header: [0.0; 4],
                                     accent: pres.accent,
