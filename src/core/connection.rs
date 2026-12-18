@@ -67,6 +67,15 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// What this wire occupies: a data input takes one wire and an execution
+    /// output drives one, so two documents are merged by this.
+    pub fn slot_key(&self) -> String {
+        match self.connection_type {
+            ConnectionType::Execution => format!("out|{}|{}", self.source_node, self.source_pin),
+            ConnectionType::Data => format!("in|{}|{}", self.target_node, self.target_pin),
+        }
+    }
+
     /// Creates a new connection with the specified type.
     ///
     /// # Example
@@ -150,5 +159,23 @@ impl Connection {
             target_pin,
             ConnectionType::Execution,
         )
+    }
+}
+
+#[cfg(test)]
+mod slot_key_tests {
+    use super::*;
+
+    #[test]
+    fn wires_that_cannot_both_exist_share_a_key() {
+        let wire = |source: &str, target: &str, kind| Connection::new(source, "out", target, "in", kind);
+        // A data input takes one wire; a data output fans out.
+        let data = |s, t| wire(s, t, ConnectionType::Data).slot_key();
+        assert_eq!(data("a", "x"), data("b", "x"));
+        assert_ne!(data("a", "x"), data("a", "y"));
+        // An execution output drives one; an execution input takes many.
+        let exec = |s, t| wire(s, t, ConnectionType::Execution).slot_key();
+        assert_eq!(exec("a", "x"), exec("a", "y"));
+        assert_ne!(exec("a", "x"), exec("b", "x"));
     }
 }
