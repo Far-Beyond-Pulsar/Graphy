@@ -1050,3 +1050,32 @@ fn dropped_connection_reports_the_pointer_and_its_graph_position() {
     assert!((graph_at.x - expected.x).abs() < 1e-3 && (graph_at.y - expected.y).abs() < 1e-3);
     assert_ne!(at, graph_at);
 }
+
+/// Someone else's edit arrives in the middle of a drag: the scene is rebuilt
+/// with other indices, and the drag goes on with the same node.
+#[test]
+fn a_rebuilt_scene_keeps_the_selection_and_the_drag() {
+    let mut r = Rig::new();
+    let from = r.screen("print", Vec2::new(40.0, 8.0));
+    let to = from + Vec2::new(63.0, 37.0);
+    let alt = Modifiers { alt: true, ..NONE };
+    let before = r.scene.node("print").unwrap().pos;
+    r.send(InputEvent::PointerDown { pos: from, button: MouseButton::Left, mods: alt, clicks: 1 });
+    r.send(InputEvent::PointerMove { pos: to, mods: alt });
+    let dragged = r.scene.node("print").unwrap().pos;
+
+    let anchors = r.ctl.anchors(&r.scene, &r.graph);
+    // Sorts before every other id, so every index shifts by one.
+    let mut peer = r.graph.nodes["branch"].clone();
+    peer.id = "0_peer".into();
+    r.graph.nodes.insert(peer.id.clone(), peer);
+    r.scene.rebuild(&r.graph, &SamplePresenter, &r.measure);
+    r.ctl.rebase(anchors, &mut r.scene, &r.graph);
+
+    assert_eq!(r.scene.node("print").unwrap().pos, dragged);
+    assert_eq!(r.ctl.selection.nodes.iter().collect::<Vec<_>>(), ["print"]);
+    let out = r.send(InputEvent::PointerUp { pos: to, button: MouseButton::Left, mods: alt });
+    assert_eq!(r.apply(&out), ["Move"]);
+    assert_eq!(r.scene.node("print").unwrap().pos - before, Vec2::new(63.0, 37.0));
+    assert_eq!(r.graph.nodes.len(), r.scene.nodes.len());
+}

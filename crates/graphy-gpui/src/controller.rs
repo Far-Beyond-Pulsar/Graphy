@@ -207,6 +207,27 @@ enum Mode {
     },
 }
 
+/// What the selection and a gesture in progress refer to, by identity: the
+/// indices they hold belong to one build of the scene.
+pub struct Anchors {
+    nodes: Vec<(String, Vec2)>,
+    comments: Vec<(String, Rect)>,
+    connections: Vec<Connection>,
+    ties: usize,
+}
+
+fn same_connection(a: &Connection, b: &Connection) -> bool {
+    match (&a.id, &b.id) {
+        (Some(a), Some(b)) => a == b,
+        _ => {
+            a.source_node == b.source_node
+                && a.source_pin == b.source_pin
+                && a.target_node == b.target_node
+                && a.target_pin == b.target_pin
+        }
+    }
+}
+
 pub struct Controller {
     pub view: ViewTransform,
     /// Canvas size, logical pixels.
@@ -256,6 +277,127 @@ impl Controller {
         !matches!(self.mode, Mode::Idle)
     }
 
+    pub fn anchors(&self, scene: &Scene, graph: &GraphDescription) -> Anchors {
+        Anchors {
+            nodes: scene.nodes.iter().map(|n| (n.id.clone(), n.pos)).collect(),
+            comments: scene
+                .comments
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let id = graph.comments.get(i).map_or_else(String::new, |c| c.id.clone());
+                    (id, c.rect)
+                })
+                .collect(),
+            connections: graph.connections.clone(),
+            ties: scene.ties.len(),
+        }
+    }
+
+    /// Carry the selection and the gesture in progress over to a scene rebuilt
+    /// from another version of the document (someone else's edit arriving).
+    /// What no longer exists is deselected, and a gesture on it ends.
+    pub fn rebase(&mut self, old: Anchors, scene: &mut Scene, graph: &GraphDescription) {
+        let node = |scene: &Scene, i: usize| old.nodes.get(i).and_then(|(id, _)| scene.node_index(id));
+        let comment = |i: usize| {
+            let (id, _) = old.comments.get(i)?;
+            if id.is_empty() {
+                (i < graph.comments.len()).then_some(i)
+            } else {
+                graph.comments.iter().position(|c| &c.id == id)
+            }
+        };
+        let wire = |i: usize| {
+            let edge = old.connections.get(i)?;
+            graph.connections.iter().position(|c| same_connection(c, edge))
+        };
+
+        self.selection.nodes.retain(|id| graph.nodes.contains_key(id));
+        self.selection.comments =
+            self.selection.comments.iter().filter_map(|i| comment(*i)).collect();
+        self.selection.wires = self.selection.wires.iter().filter_map(|i| wire(*i)).collect();
+        if scene.ties.len() != old.ties {
+            self.selection.ties.clear();
+        }
+        self.hover = None;
+        self.guides.clear();
+
+        // Where the gesture has dragged things to, to put them back there.
+        let moved_node = |scene: &mut Scene, i: usize| {
+            let new = node(scene, i)?;
+            scene.set_node_position(new, old.nodes[i].1);
+            Some(new)
+        };
+        let moved_comment = |scene: &mut Scene, i: usize| {
+            let new = comment(i)?;
+            scene.set_comment_rect(new, old.comments[i].1);
+            Some(new)
+        };
+
+        self.mode = match std::mem::replace(&mut self.mode, Mode::Idle) {
+            Mode::MoveNodes { down, primary, origin, comments } => {
+                let origin: Vec<_> = origin
+                    .into_iter()
+                    .filter_map(|(i, p)| Some((moved_node(scene, i)?, p)))
+                    .collect();
+                let comments = comments
+                    .into_iter()
+                    .filter_map(|(i, r)| Some((moved_comment(scene, i)?, r)))
+                    .collect();
+                match node(scene, primary) {
+                    Some(primary) => Mode::MoveNodes { down, primary, origin, comments },
+                    None => Mode::Idle,
+                }
+            }
+            Mode::MoveComment { index, down, origin, carried } => {
+                let carried = carried
+                    .into_iter()
+                    .filter_map(|(i, p)| Some((moved_node(scene, i)?, p)))
+                    .collect();
+                match moved_comment(scene, index) {
+                    Some(index) => Mode::MoveComment { index, down, origin, carried },
+                    None => Mode::Idle,
+                }
+            }
+            Mode::ResizeComment { index, down, origin } => match moved_comment(scene, index) {
+                Some(index) => Mode::ResizeComment { index, down, origin },
+                None => Mode::Idle,
+            },
+            Mode::PendingNode { node: i, down_screen, toggle_off } => match node(scene, i) {
+                Some(node) => Mode::PendingNode { node, down_screen, toggle_off },
+                None => Mode::Idle,
+            },
+            Mode::Connect { anchor, replacing, .. } => match node(scene, anchor.node) {
+                Some(n) => {
+                    self.compatible = self
+                        .compatible
+                        .iter()
+                        .filter_map(|a| Some(PinAddr { node: node(scene, a.node)?, ..*a }))
+                        .collect();
+                    Mode::Connect {
+                        anchor: PinAddr { node: n, ..anchor },
+                        replacing: replacing.and_then(|(i, c)| Some((wire(i)?, c))),
+                        snapped: None,
+                    }
+                }
+                None => Mode::Idle,
+            },
+            Mode::Marquee { start, mut base } => {
+                base.nodes.retain(|id| graph.nodes.contains_key(id));
+                base.comments = base.comments.iter().filter_map(|i| comment(*i)).collect();
+                base.wires = base.wires.iter().filter_map(|i| wire(*i)).collect();
+                Mode::Marquee { start, base }
+            }
+            Mode::MoveZipTie { .. } if scene.ties.len() != old.ties => Mode::Idle,
+            mode => mode,
+        };
+        if matches!(self.mode, Mode::Idle) {
+            self.marquee = None;
+            self.zip_lasso = None;
+            self.compatible.clear();
+        }
+    }
+
     pub fn tolerance(&self) -> HitTolerance {
         HitTolerance::default()
     }
@@ -283,6 +425,11 @@ impl Controller {
                 _ => CursorHint::Default,
             },
         }
+    }
+
+    /// Where the pointer is on the graph, as of the last move.
+    pub fn pointer(&self) -> Vec2 {
+        self.cursor_graph
     }
 
     /// The transient state the renderer needs this frame.

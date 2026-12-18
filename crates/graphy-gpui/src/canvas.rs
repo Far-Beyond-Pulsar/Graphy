@@ -28,6 +28,8 @@ use gpui::{
 use ui::ActiveTheme;
 use graphy::{ChangeSet, EditError, GraphCommand, GraphDescription, PinRef};
 use graphy_render::{DrawParams, Hit, LayoutMetrics, LodTier, PinSide, Scene, Theme, Vec2};
+
+use crate::presence::{CanvasPresence, RemotePresence, WireDrag};
 use graphy_render_wgpu::{FontMeasure, FontSet, Fonts, GraphRenderer};
 
 use crate::controller::{apply_transaction, Action, Controller, GraphCtx, Outcome};
@@ -170,9 +172,15 @@ pub struct GraphCanvas {
     overlay: Option<Overlay>,
     /// A read-only canvas shows, pans, zooms, selects and copies, but takes no edit.
     read_only: bool,
+    /// The others on this graph, and what we last told them.
+    peers: Vec<RemotePresence>,
+    published: CanvasPresence,
 }
 
 impl EventEmitter<CanvasEvent> for GraphCanvas {}
+
+/// Emitted when what we are doing on the canvas changes, to show the others.
+impl EventEmitter<CanvasPresence> for GraphCanvas {}
 
 impl Focusable for GraphCanvas {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -266,6 +274,8 @@ impl GraphCanvas {
             theme,
             overlay: None,
             read_only: false,
+            peers: Vec::new(),
+            published: CanvasPresence::default(),
         })
     }
 
@@ -424,6 +434,149 @@ impl GraphCanvas {
         cx.notify();
     }
 
+    /// What we are doing here, as the others should see it.
+    pub fn presence(&self) -> CanvasPresence {
+        let state = self.controller.interaction_state(&self.scene);
+        let at = |id: &String| self.scene.node(id).map(|n| (id.clone(), crate::presence::point(n.pos)));
+        let pointer = crate::presence::point(self.controller.pointer());
+        let mut selected_nodes: Vec<String> = state.selected_nodes.into_iter().collect();
+        selected_nodes.sort();
+        let mut moving: Vec<_> = state.dragging_nodes.iter().filter_map(at).collect();
+        moving.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut selected_comments: Vec<String> = state
+            .selected_comments
+            .iter()
+            .filter_map(|i| self.graph.comments.get(*i).map(|c| c.id.clone()))
+            .collect();
+        selected_comments.sort();
+        let wire = state.connecting.and_then(|drag| {
+            let node = self.scene.nodes.get(drag.anchor.node)?;
+            Some(WireDrag {
+                node: node.id.clone(),
+                pin: drag.anchor.pin,
+                output: drag.anchor.side == PinSide::Output,
+                to: crate::presence::point(drag.cursor),
+            })
+        });
+        CanvasPresence { selected_nodes, selected_comments, cursor: Some(pointer), moving, wire }.bounded()
+    }
+
+    /// Who else is on this graph.
+    pub fn set_peers(&mut self, peers: Vec<RemotePresence>, cx: &mut Context<Self>) {
+        if self.peers != peers {
+            self.peers = peers;
+            cx.notify();
+        }
+    }
+
+    fn publish_presence(&mut self, cx: &mut Context<Self>) {
+        let now = self.presence();
+        if now != self.published {
+            self.published = now.clone();
+            cx.emit(now);
+        }
+    }
+
+    /// The others' selections, drags and pointers, drawn over the graph.
+    fn peer_marks(&self) -> Vec<AnyElement> {
+        let view = self.controller.view;
+        let mut marks = Vec::new();
+        let tag = |at: Vec2, name: &str, color: u32| {
+            div()
+                .absolute()
+                .left(px(at.x))
+                .top(px(at.y))
+                .px_1()
+                .rounded_sm()
+                .bg(gpui::rgb(color))
+                .text_color(gpui::white())
+                .text_xs()
+                .whitespace_nowrap()
+                .child(SharedString::from(name.to_string()))
+                .into_any_element()
+        };
+        let outline = |rect: graphy_render::Rect, color: u32| {
+            let r = view.graph_rect_to_screen(rect);
+            div()
+                .absolute()
+                .left(px(r.min.x - 3.0))
+                .top(px(r.min.y - 3.0))
+                .w(px(r.width() + 6.0))
+                .h(px(r.height() + 6.0))
+                .border_2()
+                .rounded_md()
+                .border_color(gpui::rgb(color))
+                .into_any_element()
+        };
+        for peer in &self.peers {
+            let (color, state) = (peer.color, &peer.state);
+            let mut named = Vec::new();
+            for id in &state.selected_nodes {
+                if state.moving.iter().any(|(moving, _)| moving == id) {
+                    continue;
+                }
+                if let Some(node) = self.scene.node(id) {
+                    named.push(node.rect());
+                }
+            }
+            for (id, to) in &state.moving {
+                if let Some(node) = self.scene.node(id) {
+                    let size = node.rect().size();
+                    named.push(graphy_render::Rect::from_pos_size(Vec2::new(to[0], to[1]), size));
+                }
+            }
+            for (i, comment) in self.graph.comments.iter().enumerate() {
+                if state.selected_comments.contains(&comment.id) {
+                    if let Some(placed) = self.scene.comments.get(i) {
+                        named.push(placed.rect);
+                    }
+                }
+            }
+            for rect in named {
+                marks.push(outline(rect, color));
+                let corner = view.graph_to_screen(rect.min);
+                marks.push(tag(Vec2::new(corner.x, corner.y - 22.0), &peer.name, color));
+            }
+            if let Some(drag) = &state.wire {
+                let from = self
+                    .scene
+                    .node(&drag.node)
+                    .and_then(|n| n.pin_pos(crate::presence::side(drag.output), drag.pin));
+                if let Some(from) = from {
+                    let from = view.graph_to_screen(from);
+                    let to = view.graph_to_screen(Vec2::new(drag.to[0], drag.to[1]));
+                    marks.push(wire_mark(from, to, drag.output, color));
+                }
+            }
+            if let Some(at) = state.cursor {
+                let at = view.graph_to_screen(Vec2::new(at[0], at[1]));
+                marks.push(
+                    div()
+                        .absolute()
+                        .left(px(at.x - 4.0))
+                        .top(px(at.y - 4.0))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(gpui::rgb(color))
+                        .into_any_element(),
+                );
+                marks.push(tag(Vec2::new(at.x + 8.0, at.y + 6.0), &peer.name, color));
+            }
+        }
+        marks
+    }
+
+    /// Takes in a newer version of the same document (someone else's edit):
+    /// the view, the selection and a drag in progress stay.
+    pub fn merge_graph(&mut self, graph: GraphDescription, cx: &mut Context<Self>) {
+        let anchors = self.controller.anchors(&self.scene, &self.graph);
+        self.graph = graph;
+        self.scene
+            .rebuild(&self.graph, self.profile.presenter(), &self.measure);
+        self.controller.rebase(anchors, &mut self.scene, &self.graph);
+        cx.notify();
+    }
+
     /// Applies commands as one transaction (menus, palettes, scripts). The
     /// editor's undo/save path hears about it through [`CanvasEvent::Edited`].
     pub fn apply(
@@ -501,6 +654,7 @@ impl GraphCanvas {
             self.controller.handle(ev, &mut gx)
         };
         self.process(out, cx);
+        self.publish_presence(cx);
     }
 
     fn process(&mut self, out: Outcome, cx: &mut Context<Self>) {
@@ -966,6 +1120,30 @@ impl SurfaceDriver {
     }
 }
 
+/// Someone else's connection in the making, from a pin to their pointer.
+fn wire_mark(from: Vec2, to: Vec2, output: bool, color: u32) -> AnyElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |v: Vec2| gpui::point(bounds.origin.x + px(v.x), bounds.origin.y + px(v.y));
+            let reach = ((to.x - from.x).abs() * 0.5).max(40.0) * if output { 1.0 } else { -1.0 };
+            let mut path = gpui::PathBuilder::stroke(px(2.5));
+            path.move_to(at(from));
+            path.cubic_bezier_to(
+                at(to),
+                at(Vec2::new(from.x + reach, from.y)),
+                at(Vec2::new(to.x - reach, to.y)),
+            );
+            if let Ok(path) = path.build() {
+                window.paint_path(path, gpui::rgb(color));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 /// The menu's items in display order, children indented below their parent.
 fn theme_color(c: graphy_render::Color) -> gpui::Hsla {
     gpui::Rgba { r: c[0], g: c[1], b: c[2], a: c[3] }.into()
@@ -1162,6 +1340,7 @@ impl Render for GraphCanvas {
             .child(display)
             .child(driver)
             .children(slots)
+            .children(self.peer_marks())
             .children(self.read_only.then(|| {
                 // The dimming tint over the graph and its host rows; input passes through.
                 div()

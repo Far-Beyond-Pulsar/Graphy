@@ -29,8 +29,13 @@ pub mod canvas;
 #[cfg(feature = "gpui")]
 pub mod picker;
 
+#[cfg(feature = "gpui")]
+mod presence;
+#[cfg(feature = "gpui")]
+pub use presence::{CanvasPresence, RemotePresence, WireDrag};
 pub use controller::{
-    apply_transaction, Action, Controller, GraphCtx, InteractionSettings, Outcome, Selection,
+    apply_transaction, Action, Anchors, Controller, GraphCtx, InteractionSettings, Outcome,
+    Selection,
 };
 pub use input::{CursorHint, InputEvent, Key, Modifiers, MouseButton};
 pub use profile::{

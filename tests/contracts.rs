@@ -404,3 +404,28 @@ fn diff_commands_turn_one_graph_into_the_other_and_undo_back() {
     assert!(graph.comments.is_empty());
     let _ = GraphCommand::RemoveNode { id: String::new() };
 }
+
+#[test]
+fn undo_leaves_what_was_changed_since() {
+    let mut g = sample();
+    let changes = graphy::ChangeSet {
+        changes: vec![
+            graphy::GraphChange::NodeMoved {
+                id: "a".into(),
+                from: (0.0, 0.0),
+                to: (10.0, 0.0),
+            },
+            graphy::GraphChange::NodeMoved {
+                id: "b".into(),
+                from: (0.0, 0.0),
+                to: (20.0, 0.0),
+            },
+        ],
+    };
+    g.nodes.get_mut("a").unwrap().position = Position { x: 10.0, y: 0.0 };
+    // Someone else moved `b` after this change set did.
+    g.nodes.get_mut("b").unwrap().position = Position { x: 99.0, y: 0.0 };
+    changes.still_mine(&g).undo(&mut g);
+    assert_eq!(g.nodes["a"].position.x, 0.0);
+    assert_eq!(g.nodes["b"].position.x, 99.0);
+}

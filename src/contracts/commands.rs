@@ -234,7 +234,8 @@ fn remove_indexed(graph: &mut GraphDescription, removed: &[IndexedConnection]) {
 
 fn restore_indexed(graph: &mut GraphDescription, removed: &[IndexedConnection]) {
     for r in removed {
-        graph.connections.insert(r.index, r.connection.clone());
+        let at = r.index.min(graph.connections.len());
+        graph.connections.insert(at, r.connection.clone());
     }
 }
 
@@ -530,7 +531,175 @@ fn check_connect(graph: &GraphDescription, c: &Connection) -> Result<(), EditErr
     Ok(())
 }
 
+/// Whether two serializable values are the same as saved.
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
+fn at(position: Position, to: (f64, f64)) -> bool {
+    (position.x, position.y) == to
+}
+
+/// Whether `connection` can go back without displacing one made since: a data
+/// input takes one wire, an execution output drives one.
+fn free_for(graph: &GraphDescription, connection: &Connection) -> bool {
+    graph.nodes.contains_key(&connection.source_node)
+        && graph.nodes.contains_key(&connection.target_node)
+        && !graph.connections.iter().any(|c| {
+            same_edge(c, connection)
+                || match connection.connection_type {
+                    ConnectionType::Execution => {
+                        c.source_node == connection.source_node
+                            && c.source_pin == connection.source_pin
+                    }
+                    _ => {
+                        c.target_node == connection.target_node
+                            && c.target_pin == connection.target_pin
+                    }
+                }
+        })
+}
+
+/// The part of `change` that may be undone on `graph`: what it made is still
+/// there as it made it. Comments and zip ties are found where others moved
+/// them in their lists.
+fn still_made(change: &GraphChange, graph: &GraphDescription) -> Option<GraphChange> {
+    use GraphChange as C;
+    let holds = match change {
+        C::NodeAdded(node) => {
+            graph.nodes.contains_key(&node.id)
+                && !graph
+                    .connections
+                    .iter()
+                    .any(|c| c.source_node == node.id || c.target_node == node.id)
+        }
+        C::NodeRemoved { node, connections } => {
+            if graph.nodes.contains_key(&node.id) {
+                return None;
+            }
+            let there = |id: &String| *id == node.id || graph.nodes.contains_key(id);
+            return Some(C::NodeRemoved {
+                node: node.clone(),
+                connections: connections
+                    .iter()
+                    .filter(|r| {
+                        there(&r.connection.source_node) && there(&r.connection.target_node)
+                    })
+                    .cloned()
+                    .collect(),
+            });
+        }
+        C::NodeMoved { id, to, .. } => graph.nodes.get(id).is_some_and(|n| at(n.position, *to)),
+        C::CommentMoved { index, to, .. } => graph
+            .comments
+            .get(*index)
+            .is_some_and(|c| at(c.position, *to)),
+        C::CommentResized { index, to, .. } => {
+            graph.comments.get(*index).is_some_and(|c| c.size == *to)
+        }
+        C::CommentAdded { comment, .. } => {
+            let index = graph.comments.iter().position(|c| {
+                if comment.id.is_empty() {
+                    same(c, comment)
+                } else {
+                    c.id == comment.id
+                }
+            })?;
+            return Some(C::CommentAdded {
+                index,
+                comment: comment.clone(),
+            });
+        }
+        C::CommentRemoved { comment, .. } => !graph.comments.iter().any(|c| {
+            if comment.id.is_empty() {
+                same(c, comment)
+            } else {
+                c.id == comment.id
+            }
+        }),
+        C::CommentEdited { old, new, .. } => {
+            let index = graph.comments.iter().position(|c| same(c, new))?;
+            return Some(C::CommentEdited {
+                index,
+                old: old.clone(),
+                new: new.clone(),
+            });
+        }
+        C::ConnectionAdded(connection) => {
+            graph.connections.iter().any(|c| same_edge(c, connection))
+        }
+        C::ConnectionRemoved(removed) => free_for(graph, &removed.connection),
+        C::PropertySet { node, key, new, .. } => graph
+            .nodes
+            .get(node)
+            .is_some_and(|n| same(&n.properties.get(key), &new.as_ref())),
+        C::PinsReplaced {
+            node,
+            old_inputs,
+            old_outputs,
+            new_inputs,
+            new_outputs,
+            removed_connections,
+        } => {
+            let n = graph.nodes.get(node)?;
+            if !(same(&n.inputs, new_inputs) && same(&n.outputs, new_outputs)) {
+                return None;
+            }
+            return Some(C::PinsReplaced {
+                node: node.clone(),
+                old_inputs: old_inputs.clone(),
+                old_outputs: old_outputs.clone(),
+                new_inputs: new_inputs.clone(),
+                new_outputs: new_outputs.clone(),
+                removed_connections: removed_connections
+                    .iter()
+                    .filter(|r| {
+                        graph.nodes.contains_key(&r.connection.source_node)
+                            && graph.nodes.contains_key(&r.connection.target_node)
+                    })
+                    .cloned()
+                    .collect(),
+            });
+        }
+        C::ZipTieAdded { tie, .. } => {
+            let index = graph.zip_ties.iter().position(|t| t == tie)?;
+            return Some(C::ZipTieAdded {
+                index,
+                tie: tie.clone(),
+            });
+        }
+        C::ZipTieMoved { index, to, .. } => graph
+            .zip_ties
+            .get(*index)
+            .is_some_and(|t| at(t.position, *to)),
+        C::ZipTieStraightLengthChanged { index, to, .. } => graph
+            .zip_ties
+            .get(*index)
+            .is_some_and(|t| t.straight_length == *to),
+        C::ZipTieRemoved { tie, .. } => !graph.zip_ties.contains(tie),
+    };
+    holds.then(|| change.clone())
+}
+
 impl ChangeSet {
+    /// The part of this change set that can be undone on `graph` without
+    /// taking back what was changed there since: for a graph others edit too.
+    pub fn still_mine(&self, graph: &GraphDescription) -> ChangeSet {
+        let mut undone = graph.clone();
+        let mut changes: Vec<GraphChange> = Vec::new();
+        for change in self.changes.iter().rev() {
+            if let Some(change) = still_made(change, &undone) {
+                let step = ChangeSet {
+                    changes: vec![change],
+                };
+                step.undo(&mut undone);
+                changes.extend(step.changes);
+            }
+        }
+        changes.reverse();
+        ChangeSet { changes }
+    }
+
     /// Reverses the changes (last first). The graph must be in the state the
     /// change set left it in.
     pub fn undo(&self, graph: &mut GraphDescription) {
@@ -585,7 +754,8 @@ impl ChangeSet {
                     }
                 }
                 GraphChange::ConnectionRemoved(r) => {
-                    graph.connections.insert(r.index, r.connection.clone());
+                    let at = r.index.min(graph.connections.len());
+                    graph.connections.insert(at, r.connection.clone());
                 }
                 GraphChange::PropertySet { node, key, old, .. } => {
                     if let Some(n) = graph.nodes.get_mut(node) {
