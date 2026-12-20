@@ -166,6 +166,8 @@ pub struct GraphCanvas {
     surface: Option<WgpuSurfaceHandle>,
     origin: Point<Pixels>,
     started: Instant,
+    /// When the last drawn frame advanced a tie animation, if it did.
+    last_tie_tick: Option<Instant>,
     driver: Rc<Cell<u64>>,
     cursor: CursorHint,
     theme: Theme,
@@ -269,6 +271,7 @@ impl GraphCanvas {
             surface: None,
             origin: Point::default(),
             started: Instant::now(),
+            last_tie_tick: None,
             driver: Rc::new(Cell::new(0)),
             cursor: CursorHint::Default,
             theme,
@@ -1036,7 +1039,15 @@ impl GraphCanvas {
         let mut params = DrawParams::new(Vec2::new(lw, lh), self.controller.view);
         params.theme = self.theme.clone();
         params.time = self.started.elapsed().as_secs_f32();
-        let tie_animating = self.scene.tick_ties(1.0 / 60.0);
+        // Real elapsed time, as frames come from both the timer and input. An
+        // animation's first frame has no predecessor, and a stalled or
+        // minimized window must not skip to the end of one.
+        let now = Instant::now();
+        let dt = self.last_tie_tick.map_or(1.0 / 60.0, |last| {
+            now.duration_since(last).as_secs_f32().clamp(1e-4, 0.1)
+        });
+        let tie_animating = self.scene.tick_ties(dt);
+        self.last_tie_tick = tie_animating.then_some(now);
         let state = self.controller.interaction_state(&self.scene);
         let mut data = self.scene.build_draw_data(&params, &state, &self.measure);
         self.profile.decorate(&self.graph, &self.scene, &mut data);
@@ -1095,7 +1106,10 @@ impl SurfaceDriver {
         {
             return;
         }
-        let animate = entity.update(cx, |view, cx| (self.render)(view, geometry, window, cx));
+        // A minimized window shows nothing: draw nothing, but keep the timer so
+        // drawing resumes on restore.
+        let animate = window.is_window_minimized()
+            || entity.update(cx, |view, cx| (self.render)(view, geometry, window, cx));
         if !animate {
             return;
         }
@@ -1112,7 +1126,9 @@ impl SurfaceDriver {
                         && window.was_view_rendered(driver.entity.entity_id())
                     {
                         driver.tick(window, cx);
-                        window.refresh_buffers();
+                        if !window.is_window_minimized() {
+                            window.refresh_buffers();
+                        }
                     }
                 });
             })
