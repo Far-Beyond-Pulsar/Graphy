@@ -209,8 +209,9 @@ impl TextEngine {
         slot
     }
 
-    /// Appends glyph quads (physical pixels) for every text. If the atlas fills
-    /// mid-frame it is cleared and the frame is laid out again once.
+    /// Appends glyph quads (physical pixels) for every text, and to `starts`
+    /// the first vertex of each text plus the end of the last. If the atlas
+    /// fills mid-frame it is cleared and the frame is laid out again once.
     pub fn layout(
         &mut self,
         texts: &[TextDraw],
@@ -218,12 +219,16 @@ impl TextEngine {
         scale: f32,
         srgb: bool,
         out: &mut Vec<TextVertex>,
+        starts: &mut Vec<u32>,
     ) {
         for attempt in 0..2 {
             out.clear();
+            starts.clear();
             for t in texts {
+                starts.push(out.len() as u32);
                 self.layout_one(t, view, scale, srgb, out);
             }
+            starts.push(out.len() as u32);
             if !self.full || attempt == 1 {
                 break;
             }

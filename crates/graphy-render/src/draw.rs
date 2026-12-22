@@ -7,6 +7,7 @@
 //! are decided, so every backend and every golden test sees the same scene.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use crate::geom::{with_alpha, Color, Rect, Vec2};
 use crate::hit::{Hit, PinAddr};
@@ -161,6 +162,18 @@ pub struct DrawStats {
     pub texts: usize,
 }
 
+/// One paint layer of nodes, as ranges into [`DrawData`]. A backend draws a
+/// layer completely (boxes, tails, pins, text) before the next one, so nothing
+/// of a covered node shows through the node on top of it. No two nodes of a
+/// layer overlap, and a graph without overlapping nodes has one layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeLayer {
+    pub nodes: Range<u32>,
+    pub tails: Range<u32>,
+    pub pins: Range<u32>,
+    pub texts: Range<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct DrawData {
     pub viewport: Vec2,
@@ -176,7 +189,13 @@ pub struct DrawData {
     /// Wire stubs from a card edge to its pin, drawn over the card.
     pub tails: Vec<WireDraw>,
     pub pins: Vec<PinDraw>,
+    /// Comment titles first (`..comment_texts`), then each layer's node text.
     pub texts: Vec<TextDraw>,
+    /// How many of `texts` belong to comments; they are drawn with the comment
+    /// boxes, under wires and nodes.
+    pub comment_texts: u32,
+    /// Node paint layers, back to front.
+    pub layers: Vec<NodeLayer>,
     pub previews: Vec<PreviewSlot>,
     /// Marquee, guides, connection-drag preview.
     pub overlay_boxes: Vec<BoxDraw>,
@@ -270,6 +289,8 @@ impl Scene {
             tails: Vec::new(),
             pins: Vec::new(),
             texts: Vec::new(),
+            comment_texts: 0,
+            layers: Vec::new(),
             previews: Vec::new(),
             overlay_boxes: Vec::new(),
             overlay_wires: Vec::new(),
@@ -316,6 +337,8 @@ impl Scene {
                 });
             }
         }
+
+        out.comment_texts = out.texts.len() as u32;
 
         // ---- wires ---------------------------------------------------------
         let focus_nodes: HashSet<usize> = st
@@ -417,8 +440,20 @@ impl Scene {
         let node_ids = self.spatial.nodes.query(visible, false);
         out.stats.nodes = node_ids.len();
         out.stats.nodes_culled = self.nodes.len().saturating_sub(node_ids.len());
-        for ni in node_ids {
-            self.draw_node(ni, p, st, lod, measure, &mut out);
+        for layer in self.paint_layers(&node_ids) {
+            let nodes = out.nodes.len() as u32;
+            let tails = out.tails.len() as u32;
+            let pins = out.pins.len() as u32;
+            let texts = out.texts.len() as u32;
+            for ni in layer {
+                self.draw_node(ni, p, st, lod, measure, &mut out);
+            }
+            out.layers.push(NodeLayer {
+                nodes: nodes..out.nodes.len() as u32,
+                tails: tails..out.tails.len() as u32,
+                pins: pins..out.pins.len() as u32,
+                texts: texts..out.texts.len() as u32,
+            });
         }
 
         // ---- overlays ------------------------------------------------------
@@ -493,6 +528,30 @@ impl Scene {
         out.stats.pins = out.pins.len();
         out.stats.texts = out.texts.len();
         out
+    }
+
+    /// Splits `ids` (ascending, the draw order) into layers: a node goes one
+    /// layer above the highest earlier node it overlaps.
+    fn paint_layers(&self, ids: &[usize]) -> Vec<Vec<usize>> {
+        let mut layer_of: Vec<usize> = Vec::with_capacity(ids.len());
+        let mut layers: Vec<Vec<usize>> = Vec::new();
+        for (at, &ni) in ids.iter().enumerate() {
+            let layer = self
+                .spatial
+                .nodes
+                .query(self.nodes[ni].rect(), false)
+                .into_iter()
+                .filter_map(|below| ids[..at].binary_search(&below).ok())
+                .map(|below| layer_of[below] + 1)
+                .max()
+                .unwrap_or(0);
+            layer_of.push(layer);
+            if layer == layers.len() {
+                layers.push(Vec::new());
+            }
+            layers[layer].push(ni);
+        }
+        layers
     }
 
     #[allow(clippy::too_many_arguments)]

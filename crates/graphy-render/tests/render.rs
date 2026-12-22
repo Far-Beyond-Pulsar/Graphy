@@ -483,3 +483,54 @@ fn fit_text_truncates_with_ellipsis() {
     assert!(m.width(&t, 10.0) <= 60.0 + 1e-3);
     assert_eq!(fit_text(&m, "abc", 10.0, 3.0), "");
 }
+
+#[test]
+fn overlapping_nodes_are_painted_in_separate_layers() {
+    let g = clean_scene();
+    let mut s = scene_for(&g);
+    let params = DrawParams::new(
+        Vec2::new(1800.0, 900.0),
+        ViewTransform {
+            pan: Vec2::new(300.0, 100.0),
+            zoom: 1.0,
+        },
+    );
+    let draw = |s: &Scene| {
+        s.build_draw_data(
+            &params,
+            &InteractionState::default(),
+            &FixedAdvance::default(),
+        )
+    };
+    let apart = draw(&s);
+    assert_eq!(apart.layers.len(), 1);
+
+    // stack "print" (drawn after "branch") on top of it
+    let top = s.node_index("print").unwrap();
+    s.set_node_position(top, s.node("branch").unwrap().pos);
+    let d = draw(&s);
+    assert_eq!(d.layers.len(), 2);
+    let (below, above) = (&d.layers[0], &d.layers[1]);
+    let titles = |l: &NodeLayer| {
+        d.texts[l.texts.start as usize..l.texts.end as usize]
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+    };
+    let title = |id: &str| s.node(id).unwrap().presentation.title.as_str();
+    assert!(titles(below).contains(&title("branch")));
+    assert!(!titles(below).contains(&title("print")));
+    assert!(titles(above).contains(&title("print")));
+
+    // the layers partition everything the nodes emitted
+    assert_eq!(below.nodes.start, 0);
+    assert_eq!(below.nodes.end, above.nodes.start);
+    assert_eq!(above.nodes.end as usize, d.nodes.len());
+    assert_eq!(below.pins.end, above.pins.start);
+    assert_eq!(above.pins.end as usize, d.pins.len());
+    assert_eq!(below.tails.end, above.tails.start);
+    assert_eq!(above.tails.end as usize, d.tails.len());
+    assert_eq!(below.texts.start, d.comment_texts);
+    assert_eq!(below.texts.end, above.texts.start);
+    assert_eq!(above.texts.end as usize, d.texts.len());
+}

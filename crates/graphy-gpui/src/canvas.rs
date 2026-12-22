@@ -15,7 +15,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -27,7 +27,9 @@ use gpui::{
 };
 use ui::ActiveTheme;
 use graphy::{ChangeSet, EditError, GraphCommand, GraphDescription, PinRef};
-use graphy_render::{DrawParams, Hit, LayoutMetrics, LodTier, PinSide, Scene, Theme, Vec2};
+use graphy_render::{
+    DrawParams, FixedAdvance, Hit, LayoutMetrics, LodTier, PinSide, Scene, TextMeasure, Theme, Vec2,
+};
 
 use crate::presence::{CanvasPresence, RemotePresence, WireDrag};
 use graphy_render_wgpu::{FontMeasure, FontSet, Fonts, GraphRenderer};
@@ -154,14 +156,58 @@ fn menu_entry(
     out
 }
 
+/// The fonts a canvas draws with.
+pub enum CanvasFonts {
+    /// The system font ([`system_fonts`]), read and parsed once per process on
+    /// a background thread.
+    System,
+    /// Fonts the host supplies, parsed by [`GraphCanvas::new`].
+    Set(FontSet),
+}
+
+impl From<FontSet> for CanvasFonts {
+    fn from(set: FontSet) -> Self {
+        CanvasFonts::Set(set)
+    }
+}
+
+/// The parsed system font, shared by every canvas of the process.
+static SYSTEM_FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// Layout widths. While the font is still loading nothing is drawn, and the
+/// scene is built with a stand-in that is replaced before the first frame.
+enum Measure {
+    Pending(FixedAdvance),
+    Ready(FontMeasure),
+}
+
+impl TextMeasure for Measure {
+    fn width(&self, text: &str, size: f32) -> f32 {
+        match self {
+            Measure::Pending(m) => m.width(text, size),
+            Measure::Ready(m) => m.width(text, size),
+        }
+    }
+}
+
+/// A view change asked for while the font was loading, redone on real node
+/// sizes when it arrives.
+enum Framing {
+    /// Frame the document in a viewport of this size.
+    All(Vec2),
+    Node(String),
+}
+
 pub struct GraphCanvas {
     graph: GraphDescription,
     scene: Scene,
     controller: Controller,
     profile: Arc<dyn GpuiProfile>,
     focus: FocusHandle,
-    fonts: Fonts,
-    measure: FontMeasure,
+    /// `None` until the font has loaded.
+    fonts: Option<Fonts>,
+    measure: Measure,
+    framing: Option<Framing>,
     renderer: Option<GraphRenderer>,
     surface: Option<WgpuSurfaceHandle>,
     origin: Point<Pixels>,
@@ -249,16 +295,35 @@ impl GraphCanvas {
     pub fn new(
         graph: GraphDescription,
         profile: Arc<dyn GpuiProfile>,
-        fonts: FontSet,
+        fonts: impl Into<CanvasFonts>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Result<Self, &'static str> {
-        let fonts = Fonts::load(&fonts)?;
-        let measure = fonts.measure();
+        let fonts = match fonts.into() {
+            CanvasFonts::Set(set) => Some(Fonts::load(&set)?),
+            CanvasFonts::System => SYSTEM_FONTS.get().cloned(),
+        };
+        if fonts.is_none() {
+            let load = cx
+                .background_executor()
+                .spawn(async { SYSTEM_FONTS.get_or_init(load_system_fonts).clone() });
+            cx.spawn(async move |this, cx| {
+                let fonts = load.await;
+                // The canvas may have been closed meanwhile.
+                this.update(cx, |canvas, cx| canvas.fonts_loaded(fonts, cx))
+                    .ok();
+            })
+            .detach();
+        }
+        let measure = match &fonts {
+            Some(fonts) => Measure::Ready(fonts.measure()),
+            None => Measure::Pending(FixedAdvance::default()),
+        };
         let mut scene = Scene::new(LayoutMetrics::default());
         scene.rebuild(&graph, profile.presenter(), &measure);
         let mut controller = Controller::new(Vec2::new(1280.0, 720.0));
         controller.frame_all(&scene);
+        let framing = fonts.is_none().then(|| Framing::All(controller.viewport));
         Ok(Self {
             graph,
             scene,
@@ -267,6 +332,7 @@ impl GraphCanvas {
             focus: cx.focus_handle(),
             fonts,
             measure,
+            framing,
             renderer: None,
             surface: None,
             origin: Point::default(),
@@ -280,6 +346,27 @@ impl GraphCanvas {
             peers: Vec::new(),
             published: CanvasPresence::default(),
         })
+    }
+
+    /// Takes in the font: lays the graph out with it and redoes any framing.
+    /// Nothing has been drawn yet, so nothing on screen moves.
+    fn fonts_loaded(&mut self, fonts: Fonts, cx: &mut Context<Self>) {
+        self.measure = Measure::Ready(fonts.measure());
+        self.fonts = Some(fonts);
+        self.scene
+            .rebuild(&self.graph, self.profile.presenter(), &self.measure);
+        match self.framing.take() {
+            Some(Framing::All(viewport)) => {
+                let current = std::mem::replace(&mut self.controller.viewport, viewport);
+                self.controller.frame_all(&self.scene);
+                self.controller.viewport = current;
+            }
+            Some(Framing::Node(node)) => {
+                self.center_on(&node, cx);
+            }
+            None => {}
+        }
+        cx.notify();
     }
 
     /// Whether edits are refused (a file the host cannot write).
@@ -355,6 +442,7 @@ impl GraphCanvas {
 
     /// Restores a saved view.
     pub fn set_view(&mut self, pan: Vec2, zoom: f32, cx: &mut Context<Self>) {
+        self.framing = None;
         self.controller.view.pan = pan;
         self.controller.view.zoom = zoom.clamp(graphy_render::MIN_ZOOM, graphy_render::MAX_ZOOM);
         cx.emit(CanvasEvent::ViewChanged);
@@ -363,6 +451,10 @@ impl GraphCanvas {
 
     /// Frames the whole document, for a document that carries no saved view.
     pub fn frame_all(&mut self, cx: &mut Context<Self>) {
+        self.framing = self
+            .fonts
+            .is_none()
+            .then(|| Framing::All(self.controller.viewport));
         self.controller.frame_all(&self.scene);
         cx.emit(CanvasEvent::ViewChanged);
         cx.notify();
@@ -374,6 +466,7 @@ impl GraphCanvas {
             return false;
         };
         let center = n.rect().center();
+        self.framing = self.fonts.is_none().then(|| Framing::Node(node.to_owned()));
         let zoom = self.controller.view.zoom;
         self.controller.view.pan = Vec2::new(
             self.controller.viewport.x * 0.5 / zoom - center.x,
@@ -647,6 +740,10 @@ impl GraphCanvas {
     }
 
     fn dispatch(&mut self, ev: InputEvent, cx: &mut Context<Self>) {
+        // Nothing is on screen to point at until the font has loaded.
+        if self.fonts.is_none() {
+            return;
+        }
         let out = {
             let mut gx = GraphCtx {
                 graph: &self.graph,
@@ -995,6 +1092,10 @@ impl GraphCanvas {
         let (lw, lh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let (pw, ph) = (lw.max(64.0) as u32, lh.max(64.0) as u32);
         self.controller.viewport = Vec2::new(lw, lh);
+        // Draw nothing until the font is there; its arrival redraws the view.
+        let Some(fonts) = self.fonts.clone() else {
+            return false;
+        };
 
         // A lost device takes the surface and everything built on it with it.
         if self
@@ -1027,7 +1128,7 @@ impl GraphCanvas {
             let mut renderer = GraphRenderer::with_fonts(
                 surface.device(),
                 surface.format(),
-                self.fonts.clone(),
+                fonts,
             );
             // The window shows this surface's pixels without sRGB encoding, so
             // linearising colours would darken everything (a #2e2c51 canvas came
@@ -1221,7 +1322,7 @@ impl Render for GraphCanvas {
         // Host rows (previews/widgets) are real GPUI elements over the canvas,
         // only at the closest zoom tier where they are legible.
         let mut slots: Vec<AnyElement> = Vec::new();
-        if LodTier::for_zoom(self.controller.view.zoom) == LodTier::Detail {
+        if self.fonts.is_some() && LodTier::for_zoom(self.controller.view.zoom) == LodTier::Detail {
             let visible = self
                 .controller
                 .view
@@ -1356,7 +1457,7 @@ impl Render for GraphCanvas {
             .child(display)
             .child(driver)
             .children(slots)
-            .children(self.peer_marks())
+            .children(self.fonts.is_some().then(|| self.peer_marks()).into_iter().flatten())
             .children(self.read_only.then(|| {
                 // The dimming tint over the graph and its host rows; input passes through.
                 div()
@@ -1383,8 +1484,17 @@ impl Render for GraphCanvas {
 
 /// Fonts for the canvas text: a readable system font, with a compiled-in
 /// fallback so the canvas works on unusual setups. Every editor on the shared
-/// canvas uses these.
-pub fn system_fonts() -> FontSet {
+/// canvas uses these. Returns at once: the canvas loads them in the background.
+pub fn system_fonts() -> CanvasFonts {
+    CanvasFonts::System
+}
+
+/// The font compiled into the crate.
+const FALLBACK_FONT: &[u8] = include_bytes!("../assets/fallback_font.ttf");
+
+/// Reads and parses the first usable system font, else the compiled-in one.
+/// Blocks on disk and parsing.
+fn load_system_fonts() -> Fonts {
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         &[
             "/System/Library/Fonts/Helvetica.ttc",
@@ -1405,12 +1515,31 @@ pub fn system_fonts() -> FontSet {
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         ]
     };
-    let regular = candidates
+    let parse = |regular: Vec<u8>| {
+        Fonts::load(&FontSet {
+            regular,
+            bold: None,
+        })
+        .ok()
+    };
+    candidates
         .iter()
-        .find_map(|p| std::fs::read(p).ok())
-        .unwrap_or_else(|| include_bytes!("../assets/fallback_font.ttf").to_vec());
-    FontSet {
-        regular,
-        bold: None,
+        .filter_map(|p| std::fs::read(p).ok())
+        .find_map(parse)
+        .or_else(|| parse(FALLBACK_FONT.to_vec()))
+        .expect("the compiled-in font parses")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_compiled_in_font_parses() {
+        let set = FontSet {
+            regular: FALLBACK_FONT.to_vec(),
+            bold: None,
+        };
+        assert!(Fonts::load(&set).is_ok());
     }
 }
