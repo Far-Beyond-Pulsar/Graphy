@@ -7,8 +7,9 @@
 //! device.
 //!
 //! Draw order (one call per layer, all instanced):
-//! grid -> comments -> wire halos -> wires -> cards -> pin tails -> pins ->
-//! text -> overlays (marquee, guides, connection-drag wire).
+//! grid -> comments -> comment titles -> wire halos -> wires -> per node layer
+//! (cards -> pin tails -> pins -> text) -> overlays (marquee, guides,
+//! connection-drag wire). Overlapping nodes are in different layers.
 //!
 //! Typical host use:
 //! ```ignore
@@ -22,8 +23,9 @@ mod instances;
 mod text;
 
 use std::mem::size_of;
+use std::ops::Range;
 
-use graphy_render::DrawData;
+use graphy_render::{DrawData, NodeLayer};
 
 pub use instances::{BoxInstance, PinInstance, TextVertex, Uniforms, WireInstance};
 pub use text::{FontMeasure, FontSet, Fonts, TextEngine};
@@ -95,14 +97,11 @@ impl Grow {
 #[derive(Default, Clone, Copy)]
 struct Ranges {
     comments: (u32, u32),
-    nodes: (u32, u32),
+    comment_text_verts: u32,
     overlay_boxes: (u32, u32),
-    pins: u32,
     wires: u32,
     halo_from: u32,
-    tails: (u32, u32),
     overlay_wires: (u32, u32),
-    text_verts: u32,
 }
 
 pub struct GraphRenderer {
@@ -125,7 +124,10 @@ pub struct GraphRenderer {
     text: TextEngine,
     srgb: bool,
     ranges: Ranges,
+    /// Instance and vertex ranges of each node layer in the GPU buffers.
+    layers: Vec<NodeLayer>,
     // scratch reused across frames
+    text_starts: Vec<u32>,
     box_scratch: Vec<BoxInstance>,
     wire_scratch: Vec<WireInstance>,
     text_scratch: Vec<TextVertex>,
@@ -387,6 +389,8 @@ impl GraphRenderer {
             text,
             srgb: format.is_srgb(),
             ranges: Ranges::default(),
+            layers: Vec::new(),
+            text_starts: Vec::new(),
             box_scratch: Vec::new(),
             wire_scratch: Vec::new(),
             text_scratch: Vec::new(),
@@ -430,13 +434,12 @@ impl GraphRenderer {
             (a, s.len() as u32)
         };
         self.ranges.comments = mark(&d.comments, &mut self.box_scratch);
-        self.ranges.nodes = mark(&d.nodes, &mut self.box_scratch);
+        let nodes = mark(&d.nodes, &mut self.box_scratch);
         self.ranges.overlay_boxes = mark(&d.overlay_boxes, &mut self.box_scratch);
         self.box_buf
             .write(device, queue, bytemuck::cast_slice(&self.box_scratch));
 
         let pins: Vec<PinInstance> = d.pins.iter().map(|p| PinInstance::new(p, srgb)).collect();
-        self.ranges.pins = pins.len() as u32;
         self.pin_buf
             .write(device, queue, bytemuck::cast_slice(&pins));
 
@@ -453,7 +456,6 @@ impl GraphRenderer {
         let t0 = self.wire_scratch.len() as u32;
         self.wire_scratch
             .extend(d.tails.iter().map(|w| WireInstance::new(w, srgb)));
-        self.ranges.tails = (t0, self.wire_scratch.len() as u32);
         let o0 = self.wire_scratch.len() as u32;
         self.wire_scratch
             .extend(d.overlay_wires.iter().map(|w| WireInstance::new(w, srgb)));
@@ -461,9 +463,23 @@ impl GraphRenderer {
         self.wire_buf
             .write(device, queue, bytemuck::cast_slice(&self.wire_scratch));
 
-        self.text
-            .layout(&d.texts, &d.view, scale, self.srgb, &mut self.text_scratch);
-        self.ranges.text_verts = self.text_scratch.len() as u32;
+        self.text.layout(
+            &d.texts,
+            &d.view,
+            scale,
+            self.srgb,
+            &mut self.text_scratch,
+            &mut self.text_starts,
+        );
+        let starts = &self.text_starts;
+        self.ranges.comment_text_verts = starts[d.comment_texts as usize];
+        self.layers.clear();
+        self.layers.extend(d.layers.iter().map(|l| NodeLayer {
+            nodes: nodes.0 + l.nodes.start..nodes.0 + l.nodes.end,
+            tails: t0 + l.tails.start..t0 + l.tails.end,
+            pins: l.pins.clone(),
+            texts: starts[l.texts.start as usize]..starts[l.texts.end as usize],
+        }));
         self.text.upload(device, queue);
         self.text_buf
             .write(device, queue, bytemuck::cast_slice(&self.text_scratch));
@@ -511,6 +527,8 @@ impl GraphRenderer {
             pass.draw(0..6, r.comments.0..r.comments.1);
         }
 
+        self.draw_text(pass, 0..r.comment_text_verts);
+
         pass.set_vertex_buffer(0, self.wire_buf.buf.slice(..));
         if r.wires > r.halo_from {
             pass.set_pipeline(&self.halo);
@@ -521,31 +539,23 @@ impl GraphRenderer {
             pass.draw(0..WIRE_VERTS, 0..r.wires);
         }
 
-        pass.set_pipeline(&self.boxes);
-        pass.set_vertex_buffer(0, self.box_buf.buf.slice(..));
-        if r.nodes.1 > r.nodes.0 {
-            pass.draw(0..6, r.nodes.0..r.nodes.1);
-        }
-
-        if r.tails.1 > r.tails.0 {
-            pass.set_pipeline(&self.wires);
-            pass.set_vertex_buffer(0, self.wire_buf.buf.slice(..));
-            pass.draw(0..WIRE_VERTS, r.tails.0..r.tails.1);
-        }
-
-        if r.pins > 0 {
-            pass.set_pipeline(&self.pins);
-            pass.set_vertex_buffer(0, self.pin_buf.buf.slice(..));
-            pass.draw(0..6, 0..r.pins);
-        }
-
-        if r.text_verts > 0 {
-            if let Some(bg) = &self.text.bind_group {
-                pass.set_pipeline(&self.text_pipe);
-                pass.set_bind_group(1, bg, &[]);
-                pass.set_vertex_buffer(0, self.text_buf.buf.slice(..));
-                pass.draw(0..r.text_verts, 0..1);
+        for layer in &self.layers {
+            if !layer.nodes.is_empty() {
+                pass.set_pipeline(&self.boxes);
+                pass.set_vertex_buffer(0, self.box_buf.buf.slice(..));
+                pass.draw(0..6, layer.nodes.clone());
             }
+            if !layer.tails.is_empty() {
+                pass.set_pipeline(&self.wires);
+                pass.set_vertex_buffer(0, self.wire_buf.buf.slice(..));
+                pass.draw(0..WIRE_VERTS, layer.tails.clone());
+            }
+            if !layer.pins.is_empty() {
+                pass.set_pipeline(&self.pins);
+                pass.set_vertex_buffer(0, self.pin_buf.buf.slice(..));
+                pass.draw(0..6, layer.pins.clone());
+            }
+            self.draw_text(pass, layer.texts.clone());
         }
 
         if r.overlay_boxes.1 > r.overlay_boxes.0 {
@@ -560,6 +570,18 @@ impl GraphRenderer {
             pass.set_pipeline(&self.wires);
             pass.draw(0..WIRE_VERTS, r.overlay_wires.0..r.overlay_wires.1);
         }
+    }
+
+    /// Draws a range of the glyph vertices. Leaves bind group 1 set to the
+    /// atlas, which only the text pipeline uses once the grid is drawn.
+    fn draw_text<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, verts: Range<u32>) {
+        let Some(bg) = self.text.bind_group.as_ref().filter(|_| !verts.is_empty()) else {
+            return;
+        };
+        pass.set_pipeline(&self.text_pipe);
+        pass.set_bind_group(1, bg, &[]);
+        pass.set_vertex_buffer(0, self.text_buf.buf.slice(..));
+        pass.draw(verts, 0..1);
     }
 
     /// Convenience for hosts that own only a target view: prepares, records

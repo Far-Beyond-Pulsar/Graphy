@@ -34,7 +34,7 @@ pub mod wire;
 
 pub use draw::{
     flags, BoxDraw, BoxKind, CanvasDraw, ConnectPreview, DrawData, DrawParams, DrawStats,
-    InteractionState, PinDraw, PreviewSlot, TextAlign, TextDraw, WireDraw,
+    InteractionState, NodeLayer, PinDraw, PreviewSlot, TextAlign, TextDraw, WireDraw,
 };
 pub use geom::{Color, Rect, Vec2};
 pub use hit::{Hit, HitTolerance, NodePart, PinAddr};
