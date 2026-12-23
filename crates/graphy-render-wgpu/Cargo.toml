@@ -11,14 +11,14 @@ license = "MIT"
 # Backend features (dx12/vulkan/metal) are the host's choice.
 [dependencies]
 graphy-render = { path = "../graphy-render" }
-wgpu = { version = "30.0.0", default-features = false, features = ["wgsl"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl"] }
 bytemuck = { version = "1", features = ["derive"] }
 fontdue = "0.9"
 
 [dev-dependencies]
 # Offscreen scene review: a real device with the platform backends, writing PNGs.
-wgpu = { version = "30.0.0", default-features = false, features = ["wgsl", "dx12", "vulkan", "metal"] }
-naga = { version = "30.0.1", features = ["wgsl-in"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "dx12", "vulkan", "metal"] }
+naga = { version = "31", features = ["wgsl-in"] }
 pollster = "0.4"
 png = "0.18"
 graphy = { path = "../.." }
