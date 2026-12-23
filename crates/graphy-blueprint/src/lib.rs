@@ -79,6 +79,31 @@ pub struct ClassVariable {
     pub default_value: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// Who else has its value in a multiplayer game.
+    #[serde(default, skip_serializing_if = "VariableReplication::is_off")]
+    pub replicated: VariableReplication,
+    /// The custom event (its uid) that runs when the value changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_change: Option<String>,
+}
+
+/// Which players a server tells of a variable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableReplication {
+    /// None: every game has its own value.
+    #[default]
+    Off,
+    /// Every player who has the object.
+    Everyone,
+    /// The player the object belongs to.
+    Owner,
+}
+
+impl VariableReplication {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// Serializable event definition (mirrors core::graph::EventDefinition).
@@ -89,6 +114,33 @@ pub struct EventDefDescription {
     pub fields: Vec<EventFieldDescription>,
     #[serde(default)]
     pub return_type: String,
+    /// Where it runs in a multiplayer game when it is called.
+    #[serde(default, skip_serializing_if = "EventRunsOn::is_here")]
+    pub runs_on: EventRunsOn,
+    /// A call to another machine is not sent again when it got lost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreliable: bool,
+}
+
+/// Where an event runs in a multiplayer game when it is called.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventRunsOn {
+    /// Where it is called.
+    #[default]
+    Here,
+    /// The server.
+    Server,
+    /// The machine of the player the object belongs to.
+    Owner,
+    /// The server and every player who has the object.
+    Everyone,
+}
+
+impl EventRunsOn {
+    pub fn is_here(&self) -> bool {
+        *self == Self::Here
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
