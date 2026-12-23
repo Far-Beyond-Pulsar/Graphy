@@ -79,6 +79,31 @@ pub struct ClassVariable {
     pub default_value: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// Who else has its value in a multiplayer game.
+    #[serde(default, skip_serializing_if = "VariableReplication::is_off")]
+    pub replicated: VariableReplication,
+    /// The custom event (its uid) that runs when the value changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_change: Option<String>,
+}
+
+/// Which players a server tells of a variable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableReplication {
+    /// None: every game has its own value.
+    #[default]
+    Off,
+    /// Every player who has the object.
+    Everyone,
+    /// The player the object belongs to.
+    Owner,
+}
+
+impl VariableReplication {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// Serializable event definition (mirrors core::graph::EventDefinition).
