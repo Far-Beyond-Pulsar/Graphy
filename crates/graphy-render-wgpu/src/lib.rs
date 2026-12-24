@@ -245,6 +245,7 @@ impl GraphRenderer {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let empty_background = background_bind_group(
             device,
@@ -387,7 +388,7 @@ impl GraphRenderer {
             wire_buf: Grow::new(device, "graphy_wires", vb),
             text_buf: Grow::new(device, "graphy_text_verts", vb),
             text,
-            srgb: format.is_srgb(),
+            srgb: format.has_srgb_suffix(),
             ranges: Ranges::default(),
             layers: Vec::new(),
             text_starts: Vec::new(),

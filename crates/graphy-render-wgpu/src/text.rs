@@ -303,6 +303,7 @@ impl TextEngine {
                 format: wgpu::TextureFormat::R8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&Default::default());
             let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
