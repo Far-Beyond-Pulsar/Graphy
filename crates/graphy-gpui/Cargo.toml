@@ -30,14 +30,14 @@ wgpu = { version = "31", default-features = false, features = ["wgsl"], optional
 # Pulsar-Native pins as submodules; Pulsar patches both sources onto those
 # submodules. Never from Pulsar-Native itself: a git dependency on it fetches
 # the whole engine and its submodules (Pulsar-Native#1662).
-gpui = { package = "gpui-ce", git = "https://github.com/Far-Beyond-Pulsar/WGPUI", rev = "e31d21be78c3388f4c59330ec8ba2e84420f33fc", optional = true }
-ui = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Component", rev = "e84905672a8fd2871c420c78da031afa37ef13c9", optional = true }
+gpui = { package = "gpui-ce", git = "https://github.com/Far-Beyond-Pulsar/WGPUI", rev = "363a5f2e031619f22c3975846bc7b3b43179f2d9", optional = true }
+ui = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Component", rev = "aa6fc83c0f2c96892f08c3cf3314a7367e9764f1", optional = true }
 
 # WGPUI-Component pins its own WGPUI rev; one gpui-ce for the whole graph. The
 # `//` spelling is the same repository as a distinct source, which is what
 # lets a patch name it.
 [patch."https://github.com/Far-Beyond-Pulsar/WGPUI"]
-gpui-ce = { git = "https://github.com//Far-Beyond-Pulsar/WGPUI", rev = "e31d21be78c3388f4c59330ec8ba2e84420f33fc" }
+gpui-ce = { git = "https://github.com//Far-Beyond-Pulsar/WGPUI", rev = "363a5f2e031619f22c3975846bc7b3b43179f2d9" }
 
 # The wgpu fork Helio and Pulsar-Native link; graphy-render-wgpu must use the
 # same wgpu types as the window's surface.
