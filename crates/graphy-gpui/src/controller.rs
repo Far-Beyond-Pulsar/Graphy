@@ -733,6 +733,11 @@ impl Controller {
                     _ => (a, None),
                 };
                 self.compatible = self.compatible_pins(anchor, cx);
+                if replacing.is_some() {
+                    // The wire may go back to where it is, which connecting it
+                    // a second time would not be allowed to.
+                    self.compatible.insert(a);
+                }
                 self.mode = Mode::Connect {
                     anchor,
                     replacing,
@@ -1166,15 +1171,7 @@ impl Controller {
             Mode::Connect {
                 anchor, replacing, ..
             } => {
-                let want = if anchor.side == PinSide::Output {
-                    PinSide::Input
-                } else {
-                    PinSide::Output
-                };
-                let snapped = cx
-                    .scene
-                    .pin_at(g, self.view.zoom, self.tolerance())
-                    .filter(|a| a.side == want && self.compatible.contains(a));
+                let snapped = self.drop_pin(g, replacing.as_ref(), cx);
                 out.redraw = true;
                 self.mode = Mode::Connect {
                     anchor,
@@ -1328,9 +1325,9 @@ impl Controller {
             Mode::Connect {
                 anchor,
                 replacing,
-                snapped,
+                ..
             } => {
-                self.finish_connect(anchor, replacing, snapped, pos, g, cx, out);
+                self.finish_connect(anchor, replacing, pos, g, cx, out);
                 self.compatible.clear();
             }
             Mode::ZipLasso { start } => {
@@ -1403,37 +1400,41 @@ impl Controller {
         }
     }
 
+    /// The pin the wire being dragged goes to when it is let go at `g`. A wire
+    /// that was picked up leaves the input it came from free.
+    fn drop_pin(
+        &self,
+        g: Vec2,
+        replacing: Option<&(usize, Connection)>,
+        cx: &GraphCtx,
+    ) -> Option<PinAddr> {
+        let is_free = |a: PinAddr| {
+            let node = &cx.scene.nodes[a.node];
+            let pin = &node.pins(a.side)[a.pin];
+            a.side == PinSide::Output
+                || !pin.connected
+                || replacing.is_some_and(|(_, c)| c.target_node == node.id && c.target_pin == pin.id)
+        };
+        cx.scene.drop_pin(
+            g,
+            self.view.zoom,
+            self.tolerance(),
+            |a| self.compatible.contains(&a),
+            is_free,
+        )
+    }
+
     fn finish_connect(
         &mut self,
         anchor: PinAddr,
         replacing: Option<(usize, Connection)>,
-        snapped: Option<PinAddr>,
         pos: Vec2,
         g: Vec2,
         cx: &mut GraphCtx,
         out: &mut Outcome,
     ) {
-        let want = if anchor.side == PinSide::Output {
-            PinSide::Input
-        } else {
-            PinSide::Output
-        };
-        // Dropping on a node body connects to its first compatible pin.
-        let target =
-            snapped.or_else(
-                || match cx.scene.hit_test(g, self.view.zoom, self.tolerance()) {
-                    Hit::Node { node, .. } if node != anchor.node => {
-                        (0..cx.scene.nodes[node].pins(want).len())
-                            .map(|pin| PinAddr {
-                                node,
-                                side: want,
-                                pin,
-                            })
-                            .find(|a| self.compatible.contains(a))
-                    }
-                    _ => None,
-                },
-            );
+        // Asked again: the scene may have been rebuilt since the last move.
+        let target = self.drop_pin(g, replacing.as_ref(), cx);
         let Some(anchor_ref) = Self::pin_ref(cx, anchor) else {
             return;
         };
@@ -1447,6 +1448,13 @@ impl Controller {
                 } else {
                     (other, anchor_ref)
                 };
+                // re-dropping onto the pin it came from changes nothing
+                if replacing.as_ref().is_some_and(|(_, r)| {
+                    PinRef::new(&r.source_node, &r.source_pin) == from
+                        && PinRef::new(&r.target_node, &r.target_pin) == to
+                }) {
+                    return;
+                }
                 if let Err(why) = cx.profile.can_connect(cx.graph, &from, &to) {
                     out.actions.push(Action::ConnectionRefused(why));
                     return;
@@ -1475,10 +1483,6 @@ impl Controller {
                     if (occupied_input || occupied_exec) && !already {
                         cmds.push(GraphCommand::Disconnect(c.clone()));
                     }
-                }
-                // re-dropping onto the pin it came from changes nothing
-                if replacing.as_ref().is_some_and(|(_, r)| same_edge(r, &new)) {
-                    return;
                 }
                 cmds.push(GraphCommand::Connect(new));
                 out.actions.push(Action::Commands {

@@ -1079,3 +1079,92 @@ fn a_rebuilt_scene_keeps_the_selection_and_the_drag() {
     assert_eq!(r.scene.node("print").unwrap().pos - before, Vec2::new(63.0, 37.0));
     assert_eq!(r.graph.nodes.len(), r.scene.nodes.len());
 }
+
+/// A node with two inputs, the first one wired, and a source to wire from.
+fn wiring_rig() -> Rig {
+    let mut r = Rig::new();
+    let mut g = GraphDescription::new("wiring");
+    let ty = || graphy::DataType::typed("f32");
+    for (id, y) in [("a", 0.0), ("b", 300.0)] {
+        let mut n = graphy::NodeInstance::new(id, "k", graphy::Position::new(0.0, y));
+        n.add_output_pin("out", ty());
+        g.add_node(n);
+    }
+    let mut n = graphy::NodeInstance::new("mix", "k", graphy::Position::new(400.0, 0.0));
+    n.add_input_pin("in0", ty());
+    n.add_input_pin("in1", ty());
+    g.add_node(n);
+    g.add_connection(Connection::new("a", "out", "mix", "in0", graphy::ConnectionType::Data));
+    r.graph = g;
+    r.scene.rebuild(&r.graph, &SamplePresenter, &r.measure);
+    r
+}
+
+fn wired_input(out: &Outcome) -> Option<String> {
+    commands(out).into_iter().find_map(|c| match c {
+        graphy::GraphCommand::Connect(c) => Some(c.target_pin.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_wire_goes_to_the_pin_it_is_dropped_near() {
+    for zoom in [0.5, 1.0, 2.0] {
+        let mut r = wiring_rig();
+        r.ctl.view.zoom = zoom;
+        let from = r.pin_screen("b", PinSide::Output, 0);
+        let pin = r.pin_screen("mix", PinSide::Input, 1);
+        // Beside the card, and on the label of the pin.
+        for off in [Vec2::new(-22.0, 6.0), Vec2::new(35.0 * zoom, 5.0 * zoom)] {
+            let out = r.drag(from, pin + off, NONE);
+            assert_eq!(wired_input(&out).as_deref(), Some("in1"), "{zoom} {off:?}");
+        }
+        let out = r.drag(from, pin + Vec2::new(-60.0, 0.0), NONE);
+        assert_eq!(wired_input(&out), None, "too far at {zoom}");
+    }
+}
+
+#[test]
+fn a_wire_dropped_on_a_node_takes_a_free_input_first() {
+    let mut r = wiring_rig();
+    let from = r.pin_screen("b", PinSide::Output, 0);
+    let header = r.screen("mix", Vec2::new(45.0, 4.0));
+    let out = r.drag(from, header, NONE);
+    assert_eq!(wired_input(&out).as_deref(), Some("in1"));
+    assert_eq!(commands(&out).len(), 1, "what was wired stays");
+    // One that was picked up goes back to where it was.
+    let picked = r.pin_screen("mix", PinSide::Input, 0);
+    assert!(commands(&r.drag(picked, header, NONE)).is_empty());
+    // And a click on it takes nothing away.
+    assert!(r.click(picked, NONE).actions.is_empty());
+}
+
+#[test]
+fn a_scene_rebuilt_before_the_release_keeps_the_target() {
+    let mut r = wiring_rig();
+    let from = r.pin_screen("b", PinSide::Output, 0);
+    let to = r.pin_screen("mix", PinSide::Input, 1);
+    r.send(InputEvent::PointerDown { pos: from, button: MouseButton::Left, mods: NONE, clicks: 1 });
+    r.send(InputEvent::PointerMove { pos: to, mods: NONE });
+    let anchors = r.ctl.anchors(&r.scene, &r.graph);
+    r.scene.rebuild(&r.graph, &SamplePresenter, &r.measure);
+    r.ctl.rebase(anchors, &mut r.scene, &r.graph);
+    let out = r.send(InputEvent::PointerUp { pos: to, button: MouseButton::Left, mods: NONE });
+    assert_eq!(wired_input(&out).as_deref(), Some("in1"));
+}
+
+#[test]
+fn a_pin_is_grabbed_from_further_away_outside_its_card_only() {
+    let mut r = wiring_rig();
+    let node = r.scene.node("b").unwrap();
+    let pin = node.pin_pos(PinSide::Output, 0).unwrap();
+    let hit = |x: f32| r.scene.hit_test(pin + Vec2::new(x, 0.0), 1.0, r.ctl.tolerance());
+    assert!(matches!(hit(15.0), Hit::Pin(_)));
+    assert!(matches!(hit(-13.0), Hit::Node { .. }), "the card is still there to drag");
+    // Nor does it take a press on a card beside it.
+    let node = r.scene.node("b").unwrap().rect();
+    let mix = r.scene.node_index("mix").unwrap();
+    r.scene.set_node_position(mix, Vec2::new(node.max.x + 1.0, node.min.y - 20.0));
+    let hit = r.scene.hit_test(pin + Vec2::new(14.0, 0.0), 1.0, r.ctl.tolerance());
+    assert!(!matches!(hit, Hit::Pin(a) if a.side == PinSide::Output), "{hit:?}");
+}
