@@ -42,6 +42,10 @@ pub enum Hit {
 #[derive(Clone, Copy, Debug)]
 pub struct HitTolerance {
     pub pin_px: f32,
+    /// Reach of a card's pin outside the card, where there is no node to grab.
+    pub pin_outer_px: f32,
+    /// Reach of a pin that can take the wire being dragged.
+    pub pin_drop_px: f32,
     pub wire_px: f32,
     /// Ties get a deliberately forgiving hitbox.
     pub tie_px: f32,
@@ -51,6 +55,8 @@ impl Default for HitTolerance {
     fn default() -> Self {
         Self {
             pin_px: 9.0,
+            pin_outer_px: 16.0,
+            pin_drop_px: 28.0,
             wire_px: 6.0,
             tie_px: 12.0,
         }
@@ -58,20 +64,25 @@ impl Default for HitTolerance {
 }
 
 impl Scene {
-    /// Pin whose generous hit disc contains `p` (graph space).
+    /// Pin whose generous hit area contains `p` (graph space): a disc, which
+    /// reaches further beside the nodes than on one.
     pub fn pin_at(&self, p: Vec2, zoom: f32, tol: HitTolerance) -> Option<PinAddr> {
         let radius = self.metrics.pin_hit_radius.max(tol.pin_px / zoom);
-        // the disc may poke out of a node, so query with the radius as padding
+        let outer = radius.max(tol.pin_outer_px / zoom);
+        let is_beside = self.node_at(p).is_none();
+        // the area pokes out of a node, so query with its reach as padding
         let mut best: Option<(f32, PinAddr)> = None;
-        for ni in self.spatial.nodes.query(Rect::around(p, radius), true) {
+        for ni in self.spatial.nodes.query(Rect::around(p, outer), true) {
             let node = &self.nodes[ni];
+            let is_card = node.layout.shape == NodeShape::Card;
+            let reach = if is_card && is_beside { outer } else { radius };
             for side in [PinSide::Input, PinSide::Output] {
                 for (pi, _) in node.pins(side).iter().enumerate() {
                     let Some(c) = node.pin_pos(side, pi) else {
                         continue;
                     };
                     let d = c.distance(p);
-                    if d <= radius && best.map_or(true, |(bd, _)| d < bd) {
+                    if d <= reach && best.map_or(true, |(bd, _)| d < bd) {
                         best = Some((
                             d,
                             PinAddr {
@@ -85,6 +96,60 @@ impl Scene {
             }
         }
         best.map(|(_, a)| a)
+    }
+
+    /// The pin a wire dropped at `p` goes to, of those that `accepts` takes: the
+    /// one under `p`; on a node, the one whose row `p` is in, or else the node's
+    /// first that `is_free`, or its first; beside the nodes, the nearest in reach.
+    pub fn drop_pin(
+        &self,
+        p: Vec2,
+        zoom: f32,
+        tol: HitTolerance,
+        accepts: impl Fn(PinAddr) -> bool,
+        is_free: impl Fn(PinAddr) -> bool,
+    ) -> Option<PinAddr> {
+        if let Some(pin) = self.pin_at(p, zoom, tol).filter(|a| accepts(*a)) {
+            return Some(pin);
+        }
+        let pins = |node: usize| {
+            [PinSide::Input, PinSide::Output]
+                .into_iter()
+                .flat_map(move |side| {
+                    (0..self.nodes[node].pins(side).len()).map(move |pin| PinAddr {
+                        node,
+                        side,
+                        pin,
+                    })
+                })
+                .filter(|a| accepts(*a))
+                .filter_map(|a| Some((a, self.nodes[a.node].pin_pos(a.side, a.pin)?)))
+        };
+        if let Some((node, _)) = self.node_at(p) {
+            let layout = &self.nodes[node].layout;
+            let local = p - self.nodes[node].pos;
+            let row = layout.rows.iter().position(|r| r.rect.contains(local));
+            let in_row = |a: PinAddr| {
+                row.is_some() && layout.pin(a.side, a.pin).is_some_and(|pin| pin.row == row)
+            };
+            let found = pins(node)
+                .find(|(a, _)| in_row(*a))
+                .or_else(|| pins(node).find(|(a, _)| is_free(*a)))
+                .or_else(|| pins(node).next());
+            if let Some((pin, _)) = found {
+                return Some(pin);
+            }
+        }
+        let reach = self.metrics.pin_hit_radius.max(tol.pin_drop_px / zoom);
+        self.spatial
+            .nodes
+            .query(Rect::around(p, reach), true)
+            .into_iter()
+            .flat_map(pins)
+            .map(|(a, center)| (a, center.distance(p)))
+            .filter(|(_, d)| *d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(a, _)| a)
     }
 
     /// Graph-space rectangle of an input pin's inline chip, if it has one.
