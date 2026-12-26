@@ -440,6 +440,11 @@ fn category_header(
         )
 }
 
+/// A description's first line: what a row has room for.
+fn first_line(description: &str) -> &str {
+    description.trim().lines().next().unwrap_or_default()
+}
+
 /// Clickable node-entry row: icon pill + name/description.
 fn node_row(ix: usize, entry: &CatalogEntry, cx: &mut Context<NodePicker>) -> impl IntoElement {
     let accent = entry.color.map(hsla).unwrap_or(cx.theme().primary);
@@ -480,7 +485,8 @@ fn node_row(ix: usize, entry: &CatalogEntry, cx: &mut Context<NodePicker>) -> im
                 .text_base()
                 .child(SharedString::from(glyph)),
         )
-        // Name + description
+        // Name + description. The row's height is fixed, so each is one line:
+        // wrapped, a long description drew over the rows around it.
         .child(
             v_flex()
                 .flex_1()
@@ -491,13 +497,15 @@ fn node_row(ix: usize, entry: &CatalogEntry, cx: &mut Context<NodePicker>) -> im
                         .text_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(cx.theme().foreground)
+                        .truncate()
                         .child(SharedString::from(entry.title.clone())),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from(entry.description.clone())),
+                        .truncate()
+                        .child(SharedString::from(first_line(&entry.description).to_owned())),
                 ),
         )
         .on_mouse_down(
@@ -506,4 +514,13 @@ fn node_row(ix: usize, entry: &CatalogEntry, cx: &mut Context<NodePicker>) -> im
                 cx.emit(PickerEvent::Chosen(definition.clone()));
             }),
         )
+}
+
+#[cfg(test)]
+mod first_line_tests {
+    #[test]
+    fn a_row_shows_one_line_of_a_description() {
+        assert_eq!(super::first_line("\n Adds two.\nSecond line."), "Adds two.");
+        assert_eq!(super::first_line(""), "");
+    }
 }
