@@ -76,7 +76,7 @@ impl Layer {
         let env = AABB::from_corners([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
         let mut out: Vec<usize> = self
             .tree
-            .locate_in_envelope_intersecting(&env)
+            .locate_in_envelope_intersecting(env)
             .map(|e| e.index)
             .collect();
         out.sort_unstable();

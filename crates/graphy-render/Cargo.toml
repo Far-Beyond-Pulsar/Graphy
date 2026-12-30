@@ -9,4 +9,4 @@ license = "MIT"
 # Headless: no gpui, no wgpu. Backends (graphy-render-wgpu) consume `DrawData`.
 [dependencies]
 graphy = { path = "../.." }
-rstar = "0.12"
+rstar = "0.13"
