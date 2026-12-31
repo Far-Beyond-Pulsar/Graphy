@@ -19,6 +19,6 @@ fontdue = "0.9"
 # Offscreen scene review: a real device with the platform backends, writing PNGs.
 wgpu = { version = "31", default-features = false, features = ["wgsl", "dx12", "vulkan", "metal"] }
 naga = { version = "31", features = ["wgsl-in"] }
-pollster = "0.4"
+pollster = "1.0"
 png = "0.18"
 graphy = { path = "../.." }
