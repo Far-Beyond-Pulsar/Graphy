@@ -18,6 +18,8 @@ use graphy::{
 };
 use graphy_render::{DrawData, Presenter, Scene, Vec2};
 
+use crate::controller::same_edge;
+
 /// One addable node type, for the node picker.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogEntry {
@@ -368,4 +370,86 @@ pub fn connect_new_node_commands(
         },
     )));
     commands
+}
+
+/// Commands wiring `from` (an output pin) to `to` (an input pin), as a wire
+/// dropped on a pin does: the wire that feeds the input (and an execution
+/// output's wire) is disconnected, and so is `replacing`, the wire being
+/// re-dragged. Whether the pins may be connected is for the caller to ask first
+/// ([`GraphProfile::can_connect`]).
+pub fn connect_commands(
+    graph: &GraphDescription,
+    from: &PinRef,
+    to: &PinRef,
+    replacing: Option<&Connection>,
+) -> Vec<graphy::GraphCommand> {
+    use graphy::GraphCommand;
+    let exec = graph
+        .nodes
+        .get(&from.node)
+        .and_then(|n| n.outputs.iter().find(|p| p.id == from.pin))
+        .is_some_and(|p| p.data_type().is_execution());
+    let kind = if exec {
+        ConnectionType::Execution
+    } else {
+        ConnectionType::Data
+    };
+    let new = Connection::new(&from.node, &from.pin, &to.node, &to.pin, kind);
+    let mut cmds: Vec<GraphCommand> = Vec::new();
+    if let Some(old) = replacing {
+        cmds.push(GraphCommand::Disconnect(old.clone()));
+    }
+    for c in &graph.connections {
+        let occupied_input = c.target_node == to.node && c.target_pin == to.pin;
+        let occupied_exec = exec && c.source_node == from.node && c.source_pin == from.pin;
+        let already = replacing.is_some_and(|r| same_edge(r, c));
+        if (occupied_input || occupied_exec) && !already {
+            cmds.push(GraphCommand::Disconnect(c.clone()));
+        }
+    }
+    cmds.push(GraphCommand::Connect(new));
+    cmds
+}
+
+/// Commands putting a new reroute, `id` at `position`, onto `wire` with the
+/// wire's type, as **Add reroute** does. `None` if the wire's source pin is not
+/// in the graph, or the profile's reroute lacks a pin.
+pub fn reroute_commands(
+    profile: &dyn GraphProfile,
+    graph: &GraphDescription,
+    wire: &Connection,
+    id: &str,
+    position: Position,
+) -> Option<Vec<graphy::GraphCommand>> {
+    use graphy::GraphCommand;
+    let src = graph.nodes.get(&wire.source_node)?;
+    let ty = src
+        .outputs
+        .iter()
+        .find(|p| p.id == wire.source_pin)?
+        .data_type()
+        .clone();
+    let node = profile.create_reroute(id, position, &ty);
+    let (inp, outp) = (
+        node.inputs.first()?.id.clone(),
+        node.outputs.first()?.id.clone(),
+    );
+    Some(vec![
+        GraphCommand::Disconnect(wire.clone()),
+        GraphCommand::AddNode(node),
+        GraphCommand::Connect(Connection::new(
+            &wire.source_node,
+            &wire.source_pin,
+            id,
+            &inp,
+            wire.connection_type,
+        )),
+        GraphCommand::Connect(Connection::new(
+            id,
+            &outp,
+            &wire.target_node,
+            &wire.target_pin,
+            wire.connection_type,
+        )),
+    ])
 }

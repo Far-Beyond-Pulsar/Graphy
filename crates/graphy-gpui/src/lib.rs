@@ -39,6 +39,7 @@ pub use controller::{
 };
 pub use input::{CursorHint, InputEvent, Key, Modifiers, MouseButton};
 pub use profile::{
-    connect_new_node_commands, default_can_connect, dynamic_pin_commands, CatalogEntry, DragMatch, GraphProfile, MacroTarget, MenuItem,
+    connect_commands, connect_new_node_commands, default_can_connect, dynamic_pin_commands,
+    reroute_commands, CatalogEntry, DragMatch, GraphProfile, MacroTarget, MenuItem,
     MenuTarget, PinUpdate,
 };

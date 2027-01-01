@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use graphy::{Connection, ConnectionType, GraphCommand, GraphDescription, PinRef, Position};
+use graphy::{Connection, GraphCommand, GraphDescription, PinRef, Position};
 use graphy_render::{
     ConnectPreview, Hit, HitTolerance, InteractionState, NodePart, PinAddr, PinSide, Rect, Scene,
     TextMeasure, Vec2, ViewTransform, WireRouting,
@@ -20,7 +20,10 @@ use graphy_render::{
 
 use crate::clipboard;
 use crate::input::{CursorHint, InputEvent, Key, Modifiers, MouseButton};
-use crate::profile::{dynamic_pin_commands, GraphProfile, MacroTarget, MenuItem, MenuTarget};
+use crate::profile::{
+    connect_commands, dynamic_pin_commands, reroute_commands, GraphProfile, MacroTarget, MenuItem,
+    MenuTarget,
+};
 use crate::snap::{snap_move, SnapOptions};
 
 #[derive(Clone, Debug)]
@@ -856,7 +859,7 @@ impl Controller {
             Hit::Wire(w) => {
                 let ci = cx.scene.wires[w].connection;
                 if clicks >= 2 {
-                    if let Some(cmds) = self.reroute_commands(ci, g, cx) {
+                    if let Some(cmds) = self.reroute_at(ci, g, cx) {
                         out.actions.push(Action::Commands {
                             label: "Insert reroute",
                             commands: cmds,
@@ -927,48 +930,17 @@ impl Controller {
         set
     }
 
-    fn reroute_commands(&self, ci: usize, at: Vec2, cx: &GraphCtx) -> Option<Vec<GraphCommand>> {
-        let c = cx.graph.connections.get(ci)?.clone();
-        let src = cx.graph.nodes.get(&c.source_node)?;
-        let ty = src
-            .outputs
-            .iter()
-            .find(|p| p.id == c.source_pin)?
-            .data_type()
-            .clone();
+    /// [`reroute_commands`] for the wire `ci`, with the new node centred on `at`.
+    fn reroute_at(&self, ci: usize, at: Vec2, cx: &GraphCtx) -> Option<Vec<GraphCommand>> {
+        let wire = cx.graph.connections.get(ci)?;
         let mut alloc = graphy::IdAllocator::for_graph(cx.graph, &self.settings.id_prefix);
         let id = alloc.allocate().0;
         let size = cx.scene.metrics.reroute_size as f64;
-        let node = cx.profile.create_reroute(
-            &id,
-            Position {
-                x: at.x as f64 - size * 0.5,
-                y: at.y as f64 - size * 0.5,
-            },
-            &ty,
-        );
-        let (inp, outp) = (
-            node.inputs.first()?.id.clone(),
-            node.outputs.first()?.id.clone(),
-        );
-        Some(vec![
-            GraphCommand::Disconnect(c.clone()),
-            GraphCommand::AddNode(node),
-            GraphCommand::Connect(Connection::new(
-                &c.source_node,
-                &c.source_pin,
-                &id,
-                &inp,
-                c.connection_type,
-            )),
-            GraphCommand::Connect(Connection::new(
-                &id,
-                &outp,
-                &c.target_node,
-                &c.target_pin,
-                c.connection_type,
-            )),
-        ])
+        let position = Position {
+            x: at.x as f64 - size * 0.5,
+            y: at.y as f64 - size * 0.5,
+        };
+        reroute_commands(cx.profile, cx.graph, wire, &id, position)
     }
 
     // ---------------------------------------------------------------- move
@@ -1459,32 +1431,8 @@ impl Controller {
                     out.actions.push(Action::ConnectionRefused(why));
                     return;
                 }
-                let exec = cx
-                    .graph
-                    .nodes
-                    .get(&from.node)
-                    .and_then(|n| n.outputs.iter().find(|p| p.id == from.pin))
-                    .is_some_and(|p| p.data_type().is_execution());
-                let kind = if exec {
-                    ConnectionType::Execution
-                } else {
-                    ConnectionType::Data
-                };
-                let new = Connection::new(&from.node, &from.pin, &to.node, &to.pin, kind);
-                let mut cmds: Vec<GraphCommand> = Vec::new();
-                if let Some((_, old)) = &replacing {
-                    cmds.push(GraphCommand::Disconnect(old.clone()));
-                }
-                for c in &cx.graph.connections {
-                    let occupied_input = c.target_node == to.node && c.target_pin == to.pin;
-                    let occupied_exec =
-                        exec && c.source_node == from.node && c.source_pin == from.pin;
-                    let already = replacing.as_ref().is_some_and(|(_, r)| same_edge(r, c));
-                    if (occupied_input || occupied_exec) && !already {
-                        cmds.push(GraphCommand::Disconnect(c.clone()));
-                    }
-                }
-                cmds.push(GraphCommand::Connect(new));
+                let cmds =
+                    connect_commands(cx.graph, &from, &to, replacing.as_ref().map(|(_, r)| r));
                 out.actions.push(Action::Commands {
                     label: "Connect",
                     commands: cmds,
@@ -2012,7 +1960,7 @@ impl Controller {
                 if let MenuTarget::Wire(c) = target {
                     let ci = cx.graph.connections.iter().position(|e| same_edge(e, c));
                     if let Some(cmds) =
-                        ci.and_then(|ci| self.reroute_commands(ci, self.graph_pos(at), cx))
+                        ci.and_then(|ci| self.reroute_at(ci, self.graph_pos(at), cx))
                     {
                         out.actions.push(Action::Commands {
                             label: "Insert reroute",
@@ -2042,7 +1990,7 @@ impl Controller {
     }
 }
 
-fn same_edge(a: &Connection, b: &Connection) -> bool {
+pub(crate) fn same_edge(a: &Connection, b: &Connection) -> bool {
     a.source_node == b.source_node
         && a.source_pin == b.source_pin
         && a.target_node == b.target_node

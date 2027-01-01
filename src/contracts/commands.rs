@@ -610,13 +610,21 @@ fn still_made(change: &GraphChange, graph: &GraphDescription) -> Option<GraphCha
                 comment: comment.clone(),
             });
         }
-        C::CommentRemoved { comment, .. } => !graph.comments.iter().any(|c| {
-            if comment.id.is_empty() {
-                same(c, comment)
-            } else {
-                c.id == comment.id
-            }
-        }),
+        C::CommentRemoved { index, comment } => {
+            let back = graph.comments.iter().any(|c| {
+                if comment.id.is_empty() {
+                    same(c, comment)
+                } else {
+                    c.id == comment.id
+                }
+            });
+            // Where undoing puts it in a list that others made shorter, so
+            // that redoing removes it from there.
+            return (!back).then(|| C::CommentRemoved {
+                index: (*index).min(graph.comments.len()),
+                comment: comment.clone(),
+            });
+        }
         C::CommentEdited { old, new, .. } => {
             let index = graph.comments.iter().position(|c| same(c, new))?;
             return Some(C::CommentEdited {
@@ -676,7 +684,12 @@ fn still_made(change: &GraphChange, graph: &GraphDescription) -> Option<GraphCha
             .zip_ties
             .get(*index)
             .is_some_and(|t| t.straight_length == *to),
-        C::ZipTieRemoved { tie, .. } => !graph.zip_ties.contains(tie),
+        C::ZipTieRemoved { index, tie } => {
+            return (!graph.zip_ties.contains(tie)).then(|| C::ZipTieRemoved {
+                index: (*index).min(graph.zip_ties.len()),
+                tie: tie.clone(),
+            });
+        }
     };
     holds.then(|| change.clone())
 }
@@ -698,6 +711,64 @@ impl ChangeSet {
         }
         changes.reverse();
         ChangeSet { changes }
+    }
+
+    /// The commands that make these changes again, in order. Of a
+    /// [`Self::still_mine`] part, they redo what was undone and no more.
+    pub fn commands(&self) -> Vec<GraphCommand> {
+        use GraphChange as C;
+        use GraphCommand as Do;
+        let command = |change: &GraphChange| match change.clone() {
+            C::NodeAdded(node) => Do::AddNode(node),
+            C::NodeRemoved { node, .. } => Do::RemoveNode { id: node.id },
+            C::NodeMoved { id, to: (x, y), .. } => Do::MoveNode { id, x, y },
+            C::CommentMoved {
+                index, to: (x, y), ..
+            } => Do::MoveComment { index, x, y },
+            C::CommentResized {
+                index,
+                to: (width, height),
+                ..
+            } => Do::ResizeComment {
+                index,
+                width,
+                height,
+            },
+            C::CommentAdded { index, comment } => Do::AddComment { index, comment },
+            C::CommentRemoved { index, .. } => Do::RemoveComment { index },
+            C::CommentEdited { index, new, .. } => Do::EditComment {
+                index,
+                text: Some(new.text),
+                color: Some(new.color),
+                contained_node_ids: Some(new.contained_node_ids),
+            },
+            C::ConnectionAdded(connection) => Do::Connect(connection),
+            C::ConnectionRemoved(removed) => Do::Disconnect(removed.connection),
+            C::PropertySet { node, key, new, .. } => Do::SetProperty {
+                node,
+                key,
+                value: new,
+            },
+            C::PinsReplaced {
+                node,
+                new_inputs,
+                new_outputs,
+                ..
+            } => Do::SetPins {
+                node,
+                inputs: new_inputs,
+                outputs: new_outputs,
+            },
+            C::ZipTieAdded { index, tie } => Do::AddZipTie { index, tie },
+            C::ZipTieMoved {
+                index, to: (x, y), ..
+            } => Do::MoveZipTie { index, x, y },
+            C::ZipTieStraightLengthChanged { index, to, .. } => {
+                Do::SetZipTieStraightLength { index, length: to }
+            }
+            C::ZipTieRemoved { index, .. } => Do::RemoveZipTie { index },
+        };
+        self.changes.iter().map(command).collect()
     }
 
     /// Reverses the changes (last first). The graph must be in the state the
