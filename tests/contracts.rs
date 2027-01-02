@@ -429,3 +429,28 @@ fn undo_leaves_what_was_changed_since() {
     assert_eq!(g.nodes["a"].position.x, 0.0);
     assert_eq!(g.nodes["b"].position.x, 99.0);
 }
+
+#[test]
+fn redoing_what_was_taken_back_leaves_what_was_changed_since() {
+    let mut g = sample();
+    let moved = |id: &str, x: f64| GraphCommand::MoveNode {
+        id: id.into(),
+        x,
+        y: 0.0,
+    };
+    let mut changes = graphy::ChangeSet::default();
+    for command in [moved("a", 10.0), moved("b", 20.0)] {
+        changes.changes.extend(command.apply(&mut g).unwrap().changes);
+    }
+    // Someone else moved `b` after these edits did.
+    moved("b", 99.0).apply(&mut g).unwrap();
+
+    let own = changes.still_mine(&g);
+    own.undo(&mut g);
+    assert_eq!(g.nodes["a"].position.x, 0.0);
+    for command in own.commands() {
+        command.apply(&mut g).unwrap();
+    }
+    assert_eq!(g.nodes["a"].position.x, 10.0);
+    assert_eq!(g.nodes["b"].position.x, 99.0);
+}
