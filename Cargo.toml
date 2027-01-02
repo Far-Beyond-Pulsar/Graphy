@@ -6,7 +6,7 @@
 #   graphy            document/compiler IR, stable ids, graph invariants, type
 #                     resolution, diagnostics, edit commands, analysis and codegen
 #   graphy-blueprint  authored Blueprint asset schema, codecs, legacy readers,
-#                     library and prefab models (leaf crate: serde, chrono, uuid)
+#                     library and prefab models (leaf crate: serde, jiff, uuid)
 #   graphy-reflection adapter from Pulsar runtime reflection (pulsar_reflection) to
 #                     TypeResolver and NodeMetadata  ->  graphy, pulsar_reflection;
 #                     the only crate that knows Pulsar, so graphy stays free of it

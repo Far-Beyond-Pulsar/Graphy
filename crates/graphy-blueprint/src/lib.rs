@@ -640,8 +640,12 @@ impl GraphDescription {
                 name: name.to_string(),
                 description: String::new(),
                 version: "1.0.0".to_string(),
-                created_at: chrono::Utc::now().to_rfc3339(),
-                modified_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+                modified_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
             },
             comments: Vec::new(),
             custom_event_defs: HashMap::new(),
@@ -698,7 +702,9 @@ impl GraphDescription {
             }
         }
         self.nodes.insert(node.id.clone(), node);
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
         Ok(())
     }
 
@@ -871,7 +877,9 @@ impl GraphDescription {
             }
         }
         self.connections.push(connection);
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
         Ok(())
     }
 
@@ -886,7 +894,9 @@ impl GraphDescription {
             self.remove_connection(&connection_id);
         }
         self.nodes.remove(node_id);
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
     }
 
     pub fn remove_connection(&mut self, connection_id: &str) {
@@ -918,7 +928,9 @@ impl GraphDescription {
             }
 
             self.connections.remove(index);
-            self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+            self.metadata.modified_at = jiff::Timestamp::now()
+                .display_with_offset(jiff::tz::Offset::UTC)
+                .to_string();
         }
     }
 
@@ -1244,8 +1256,12 @@ impl SubGraph {
                 outputs: Vec::new(),
             },
             metadata: SubGraphMetadata {
-                created_at: chrono::Utc::now().to_rfc3339(),
-                modified_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+                modified_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
                 author: None,
                 tags: Vec::new(),
             },
@@ -1263,7 +1279,9 @@ impl SubGraph {
             is_instance_editable: false,
             category: None,
         });
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
     }
 
     pub fn add_output_pin(&mut self, id: &str, name: &str, data_type: DataType) {
@@ -1276,7 +1294,9 @@ impl SubGraph {
             is_instance_editable: false,
             category: None,
         });
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
     }
 
     pub fn sync_interface_nodes(&mut self) -> Result<(), String> {
@@ -1424,7 +1444,9 @@ impl SubGraph {
                 }
             }
         }
-        graph.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        graph.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
         self.graph = graph;
         Ok(())
     }
@@ -1541,8 +1563,12 @@ impl SubGraphLibrary {
             category: category.to_string(),
             subgraphs: Vec::new(),
             metadata: LibraryMetadata {
-                created_at: chrono::Utc::now().to_rfc3339(),
-                modified_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+                modified_at: jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
                 tags: Vec::new(),
                 icon: None,
             },
@@ -1552,7 +1578,9 @@ impl SubGraphLibrary {
 
     pub fn add_subgraph(&mut self, subgraph: SubGraph) {
         self.subgraphs.push(subgraph);
-        self.metadata.modified_at = chrono::Utc::now().to_rfc3339();
+        self.metadata.modified_at = jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string();
     }
 
     pub fn get_subgraph(&self, id: &str) -> Option<&SubGraph> {
