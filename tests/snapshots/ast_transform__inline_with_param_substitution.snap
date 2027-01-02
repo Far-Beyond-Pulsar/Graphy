@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: result.unwrap()
+---
+if x > 5 { { println ! ("yes") ; } } else { { println ! ("no") ; } }

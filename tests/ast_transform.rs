@@ -120,9 +120,7 @@ fn inline_branch_with_replacements() {
     let param_substitutions = HashMap::new();
 
     let result = inline_control_flow_function(source, exec_replacements, param_substitutions);
-    assert!(result.is_ok());
-    let code = result.unwrap();
-    assert!(code.contains("println"));
+    insta::assert_snapshot!(result.unwrap());
 }
 
 #[test]
@@ -145,9 +143,7 @@ fn inline_with_param_substitution() {
     param_substitutions.insert("condition".to_string(), "x > 5".to_string());
 
     let result = inline_control_flow_function(source, exec_replacements, param_substitutions);
-    assert!(result.is_ok());
-    let code = result.unwrap();
-    assert!(code.contains("x > 5"));
+    insta::assert_snapshot!(result.unwrap());
 }
 
 #[test]
@@ -176,6 +172,7 @@ fn inline_empty_replacements_erases_exec_output_macros() {
         !code.contains("exec_output"),
         "unmatched exec_output! survived into output: {code}"
     );
+    insta::assert_snapshot!(code);
 }
 
 #[test]
@@ -213,10 +210,7 @@ fn inline_multiple_param_substitutions() {
     param_substitutions.insert("b".to_string(), "58".to_string());
 
     let result = inline_control_flow_function(source, exec_replacements, param_substitutions);
-    assert!(result.is_ok());
-    let code = result.unwrap();
-    assert!(code.contains("42"));
-    assert!(code.contains("58"));
+    insta::assert_snapshot!(result.unwrap());
 }
 
 // ===========================================================================
@@ -248,7 +242,7 @@ fn inline_nested_if_else() {
     exec_replacements.insert("notA".to_string(), "println!(\"!A\");".to_string());
 
     let result = inline_control_flow_function(source, exec_replacements, HashMap::new());
-    assert!(result.is_ok());
+    insta::assert_snapshot!(result.unwrap());
 }
 
 // ===========================================================================
@@ -277,10 +271,7 @@ fn regression_sequence_single_stmt_per_output() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    assert!(code.contains("foo"), "Then0 stmt missing: {code}");
-    assert!(code.contains("bar"), "Then1 stmt missing: {code}");
-    assert!(code.contains("baz"), "Then2 stmt missing: {code}");
-    assert!(code.contains("qux"), "Then3 stmt missing: {code}");
+    insta::assert_snapshot!(code);
     assert!(
         !code.contains("exec_output"),
         "bare exec_output! in output: {code}"
@@ -309,27 +300,7 @@ fn regression_sequence_multi_stmt_chain_all_emitted() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    // quote! emits token streams with spaces between tokens (e.g. `print_number (1.0)`),
-    // so check by function name only rather than the full call site.
-    //
-    // All four calls in Then0's chain must be present.
-    // print_number appears for both 1.0 and 2.0, println, and print_formatted.
-    let print_number_count = code.matches("print_number").count();
-    assert!(
-        print_number_count >= 2,
-        "Then0 should have 2× print_number, got {print_number_count}: {code}"
-    );
-    assert!(
-        code.contains("println"),
-        "3rd stmt of Then0 (println) missing: {code}"
-    );
-    assert!(
-        code.contains("print_formatted"),
-        "4th stmt of Then0 (print_formatted) missing: {code}"
-    );
-
-    // Then1's single stmt must also be present.
-    assert!(code.contains("print_bool"), "Then1 stmt missing: {code}");
+    insta::assert_snapshot!(code);
 
     // No bare exec_output! should survive into the output.
     assert!(
@@ -350,7 +321,7 @@ fn regression_unconnected_outputs_erased_not_emitted() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    assert!(code.contains("connected"), "Then0 stmt missing: {code}");
+    insta::assert_snapshot!(code);
     assert!(
         !code.contains("exec_output"),
         "bare exec_output! survived: {code}"
@@ -369,7 +340,7 @@ fn regression_empty_string_replacement_erased() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    assert!(code.contains("do_work"), "Then0 stmt missing: {code}");
+    insta::assert_snapshot!(code);
     assert!(
         !code.contains("exec_output"),
         "bare exec_output! survived: {code}"
@@ -416,15 +387,8 @@ fn regression_six_node_blueprint_all_calls_emitted() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    // Both Sequence branches must be emitted.
-    assert!(
-        code.contains("print_bool"),
-        "Then0 (print_bool) missing: {code}"
-    );
-    assert!(
-        code.contains("print_number"),
-        "Then1 (print_number) missing: {code}"
-    );
+    // Both Sequence branches are emitted.
+    insta::assert_snapshot!(code);
 
     // No bare exec_output! in output.
     assert!(
@@ -454,13 +418,7 @@ fn regression_long_chain_after_sequence_output_fully_emitted() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    for i in 1..=5 {
-        let name = format!("step_{}", ["one", "two", "three", "four", "five"][i - 1]);
-        assert!(
-            code.contains(&name),
-            "step {i} missing from long chain: {code}"
-        );
-    }
+    insta::assert_snapshot!(code);
     assert!(
         !code.contains("exec_output"),
         "bare exec_output! in output: {code}"
@@ -479,12 +437,7 @@ fn regression_multi_stmt_on_multiple_outputs() {
     let code = inline_control_flow_function(SEQUENCE_SOURCE, exec_replacements, HashMap::new())
         .expect("inline failed");
 
-    for sym in &["a1", "a2", "a3", "b1", "b2", "c1"] {
-        assert!(
-            code.contains(sym),
-            "{sym} missing from multi-output multi-stmt: {code}"
-        );
-    }
+    insta::assert_snapshot!(code);
     assert!(
         !code.contains("exec_output"),
         "bare exec_output! in output: {code}"

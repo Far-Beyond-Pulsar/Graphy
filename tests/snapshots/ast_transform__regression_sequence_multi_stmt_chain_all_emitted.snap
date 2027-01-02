@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: code
+---
+{ print_number (1.0) ; print_number (2.0) ; println (String :: new ()) ; print_formatted (String :: new () , String :: new ()) ; } { print_bool (false) ; } { } { }

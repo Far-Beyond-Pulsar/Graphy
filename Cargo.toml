@@ -70,6 +70,7 @@ rustc-hash = "2.0"
 smallvec = "1.13"
 
 [dev-dependencies]
+insta = "1"
 tracing-subscriber = "0.3"
 criterion = { version = "0.5", features = ["html_reports"] }
 

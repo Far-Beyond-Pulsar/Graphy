@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: code
+---
+{ print_bool (false) ; } { print_number (0.0f64) ; } { } { }

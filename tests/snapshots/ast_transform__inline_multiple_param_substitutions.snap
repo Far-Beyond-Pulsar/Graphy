@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: result.unwrap()
+---
+let result = 42 + 58 ; { println ! ("{}" , result) ; }

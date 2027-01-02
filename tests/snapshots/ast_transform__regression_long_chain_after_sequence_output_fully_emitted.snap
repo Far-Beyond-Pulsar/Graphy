@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: code
+---
+{ step_one () ; step_two () ; step_three () ; step_four () ; step_five () ; } { } { } { }
