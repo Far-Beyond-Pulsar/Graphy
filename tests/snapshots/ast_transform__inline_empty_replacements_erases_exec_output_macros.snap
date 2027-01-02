@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: code
+---
+if condition { { } } else { { } }

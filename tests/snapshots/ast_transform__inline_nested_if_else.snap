@@ -1,0 +1,5 @@
+---
+source: tests/ast_transform.rs
+expression: result.unwrap()
+---
+if a { if b { { println ! ("AB") ; } } else { { println ! ("A!B") ; } } } else { { println ! ("!A") ; } }
